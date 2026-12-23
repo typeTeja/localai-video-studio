@@ -25,6 +25,8 @@ STATE_FILE = BASE_DIR / "jobs_state.json"
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
 DEFAULT_MODEL = os.environ.get("DEFAULT_OLLAMA_MODEL", "qwen2.5-coder:7b")
+DEFAULT_VOICE = os.environ.get("DEFAULT_TTS_VOICE", "en-US-AndrewNeural")
+EDGE_TTS_BIN = str(BASE_DIR / ".venv" / "bin" / "edge-tts")
 
 for d in (JOBS_DIR, OUTPUTS_DIR, WORKER_DIR):
     d.mkdir(parents=True, exist_ok=True)
@@ -49,8 +51,8 @@ PRESETS: Dict[str, dict] = {
         "default_model": DEFAULT_MODEL,
     },
     "hyperframes": {
-        "name": "HyperFrames Motion Graphics",
-        "description": "16:9 crisp HTML/CSS timeline explainer with animated title card, kinetic beats, and clean typography.",
+        "name": "HyperFrames Motion Graphics (Custom AI HTML)",
+        "description": "16:9 custom HTML/CSS/JS animated timeline explainer written by Ollama per prompt (with auto-retry) + neural voiceover.",
         "width": 1280,
         "height": 720,
         "fps": 24,
@@ -87,6 +89,8 @@ class JobRequest(BaseModel):
     width: Optional[int] = Field(default=None, ge=320, le=1920)
     height: Optional[int] = Field(default=None, ge=320, le=1920)
     fps: Optional[int] = Field(default=None, ge=12, le=30)
+    voice: bool = Field(default=True)
+    voice_name: Optional[str] = None
 
 
 jobs: Dict[str, dict] = {}
@@ -554,6 +558,68 @@ def build_fallback_html(preset: str, storyboard: dict, width: int, height: int, 
 </html>"""
 
 
+async def generate_custom_hyperframes_html(prompt: str, storyboard: dict, width: int, height: int, duration: int, model: str, prev_error: Optional[str] = None, prev_code: Optional[str] = None) -> str:
+    beats_json = json.dumps(storyboard.get("beats", []))
+    title = storyboard.get("title", "Motion Explainer")
+    system_msg = f"""You are a motion graphics designer and frontend developer. Write a single complete self-contained HTML file that renders a unique, visually stunning kinetic motion-graphics video specifically matching the user's topic.
+
+STRICT RULES:
+1. Return ONLY raw HTML starting with <!doctype html> and ending with </html>. No markdown fences or explanations.
+2. DO NOT use any external CDN URLs, fonts, images, or libraries. Use pure HTML, CSS, inline SVG illustrations/shapes, and vanilla JS.
+3. Root viewport is exactly {width}x{height} (`overflow: hidden`).
+4. Expose `window.renderAt = function(t) {{ ... }}` where `t` is time in seconds from 0 to {duration}. It MUST be a pure deterministic function of `t` (no setInterval, no Date.now, no unseeded Math.random).
+5. Call `window.renderAt(0);` at the end of the script.
+6. Build DISTINCT visual scenes / SVG graphics for each of the 4 beats with smooth easing, kinetic typography, animated progress bar, and colors matching the topic.
+Beats data: {beats_json}
+Title: {json.dumps(title)}"""
+
+    if prev_error and prev_code:
+        messages = [
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": f"Topic: {prompt}"},
+            {"role": "assistant", "content": prev_code},
+            {"role": "user", "content": f"Your HTML failed with this exact browser error:\n{prev_error}\nFix it and return only the complete corrected HTML document."},
+        ]
+    else:
+        messages = [
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": f"Topic: {prompt}\nDuration: {duration} seconds\nViewport: {width}x{height}"},
+        ]
+
+    raw = await ollama_chat(model, messages, fmt=None, temperature=0.45, timeout=150.0)
+    return extract_html(raw)
+
+
+def synthesize_voiceover_sync(text: str, out_mp3: Path, voice_name: str):
+    return subprocess.run(
+        [EDGE_TTS_BIN, "--text", text, "--voice", voice_name, "--write-media", str(out_mp3)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def mux_audio_sync(video_mp4: Path, audio_mp3: Path, out_mp4: Path):
+    return subprocess.run(
+        [
+            "ffmpeg", "-y",
+            "-i", str(video_mp4),
+            "-i", str(audio_mp3),
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c:v", "copy",
+            "-c:a", "aac",
+            "-b:a", "160k",
+            "-af", "apad,loudnorm=I=-14:TP=-1.5",
+            "-shortest",
+            str(out_mp4),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
 def run_render_sync(html_path: Path, out_mp4: Path, width: int, height: int, fps: int, duration: int):
     return subprocess.run(
         [
@@ -613,13 +679,16 @@ async def process_job(job_id: str):
             if res.returncode != 0:
                 raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "render.mjs failed")
 
-        elif job["preset"] == "zach-d-films":
+        elif job["preset"] in ("zach-d-films", "hyperframes"):
+            is_3d = job["preset"] == "zach-d-films"
+            gen_fn = generate_custom_threejs_html if is_3d else generate_custom_hyperframes_html
+            label = "custom Three.js scene" if is_3d else "custom HyperFrames HTML"
             prev_err, prev_code = None, None
             rendered_ok = False
             res = None
             for attempt in range(1, 4):
-                append_log(job_id, f"Generating custom Three.js scene (attempt {attempt}/3) with {job['model']}...")
-                code = await generate_custom_threejs_html(
+                append_log(job_id, f"Generating {label} (attempt {attempt}/3) with {job['model']}...")
+                code = await gen_fn(
                     job["prompt"], storyboard, job["width"], job["height"], job["duration"], job["model"], prev_err, prev_code
                 )
                 html_path.write_text(code)
@@ -627,7 +696,7 @@ async def process_job(job_id: str):
                     await unload_ollama(job["model"])
                     append_log(job_id, "Unloaded Ollama model from VRAM.")
                 job["status"] = "rendering"
-                append_log(job_id, f"Rendering custom 3D scene (attempt {attempt}/3)...")
+                append_log(job_id, f"Rendering {label} (attempt {attempt}/3)...")
                 res = await asyncio.to_thread(run_render_sync, html_path, out_mp4, job["width"], job["height"], job["fps"], job["duration"])
                 if res.returncode == 0:
                     rendered_ok = True
@@ -638,8 +707,8 @@ async def process_job(job_id: str):
                 job["status"] = "generating"
 
             if not rendered_ok:
-                append_log(job_id, "All custom 3D attempts failed — using safe fallback 3D template.")
-                html_path.write_text(build_fallback_html("zach-d-films", storyboard, job["width"], job["height"], job["duration"]))
+                append_log(job_id, f"All {label} attempts failed — using safe fallback template.")
+                html_path.write_text(build_fallback_html(job["preset"], storyboard, job["width"], job["height"], job["duration"]))
                 job["status"] = "rendering"
                 res = await asyncio.to_thread(run_render_sync, html_path, out_mp4, job["width"], job["height"], job["fps"], job["duration"])
                 if res.returncode != 0:
@@ -654,6 +723,25 @@ async def process_job(job_id: str):
             res = await asyncio.to_thread(run_render_sync, html_path, out_mp4, job["width"], job["height"], job["fps"], job["duration"])
             if res.returncode != 0:
                 raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "render.mjs failed")
+
+        # Synthesize neural voiceover and mux into MP4 (if enabled)
+        if job.get("voice", True):
+            narration_parts = [b.get("caption", "") for b in beats if b.get("caption")]
+            narration = " ".join(narration_parts).strip() or storyboard.get("title") or job["prompt"][:120]
+            voice_name = job.get("voice_name") or DEFAULT_VOICE
+            audio_mp3 = job_dir / "voiceover.mp3"
+            muxed_mp4 = OUTPUTS_DIR / f"{job_id}_vo.mp4"
+            append_log(job_id, f"Generating voiceover ({voice_name})...")
+            tts_res = await asyncio.to_thread(synthesize_voiceover_sync, narration, audio_mp3, voice_name)
+            if tts_res.returncode == 0 and audio_mp3.exists():
+                mux_res = await asyncio.to_thread(mux_audio_sync, out_mp4, audio_mp3, muxed_mp4)
+                if mux_res.returncode == 0 and muxed_mp4.exists():
+                    muxed_mp4.replace(out_mp4)
+                    append_log(job_id, "Voiceover muxed into MP4.")
+                else:
+                    append_log(job_id, f"Audio mux warning (keeping silent video): {mux_res.stderr[-160:]}")
+            else:
+                append_log(job_id, f"TTS warning (keeping silent video): {tts_res.stderr[-160:]}")
 
         job["status"] = "done"
         job["output_file"] = out_mp4.name
@@ -746,6 +834,8 @@ async def create_job(req: JobRequest):
         "width": req.width or p["width"],
         "height": req.height or p["height"],
         "fps": req.fps or p["fps"],
+        "voice": req.voice,
+        "voice_name": req.voice_name or DEFAULT_VOICE,
         "status": "queued",
         "logs": [],
         "created_at": time.time(),
