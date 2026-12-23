@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 import random
 import re
@@ -196,6 +197,7 @@ async def free_comfyui():
 
 
 async def generate_storyboard(prompt: str, preset: str, model: str, duration: int, title_hint: Optional[str]) -> dict:
+    num_beats = max(4, min(10, math.ceil(duration / 3.0))) if preset == "comfyui-video" else 4
     system_msg = (
         "You are a video scriptwriter and visual director. "
         "Return ONLY valid JSON with no extra text. Schema:\n"
@@ -213,7 +215,7 @@ async def generate_storyboard(prompt: str, preset: str, model: str, duration: in
         "    }\n"
         "  ]\n"
         "}\n"
-        f"Create exactly 4 beats for a {duration}-second {preset} video. "
+        f"Create exactly {num_beats} beats for a {duration}-second {preset} video. "
         "Each beat must have a distinct, detailed image_prompt that matches the user's style and subject."
     )
     user_msg = f"Topic: {prompt}"
@@ -855,14 +857,14 @@ def mux_media_sync(video_mp4: Path, audio_mp3: Optional[Path], ass_path: Optiona
         safe_ass = str(ass_path).replace(":", r"\:")
         cmd += ["-vf", f"ass={safe_ass}"]
         # Re-encode video with NVENC (fallback to libx264) when burning captions
-        enc_cmd = cmd + ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(out_mp4)]
+        enc_cmd = cmd + ["-t", str(duration), "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out_mp4)]
         res = subprocess.run(enc_cmd, capture_output=True, text=True, timeout=120)
         if res.returncode != 0:
-            fb_cmd = cmd + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(out_mp4)]
+            fb_cmd = cmd + ["-t", str(duration), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out_mp4)]
             return subprocess.run(fb_cmd, capture_output=True, text=True, timeout=120)
         return res
     else:
-        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(out_mp4)]
+        cmd += ["-t", str(duration), "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out_mp4)]
         return subprocess.run(cmd, capture_output=True, text=True, timeout=90)
 
 
@@ -925,7 +927,9 @@ async def process_job(job_id: str):
 
             # Phase 2: animate each keyframe into a real motion MP4 clip with LTX-Video 2B
             clip_dur = max(2.0, job["duration"] / max(1, len(beats)))
-            clip_frames = max(25, min(73, int(round(clip_dur * job["fps"]))))
+            clip_frames = max(25, min(97, int(round(clip_dur * job["fps"]))))
+            # Snap to valid LTX length (8*k + 1)
+            clip_frames = max(25, ((clip_frames - 1) // 8) * 8 + 1)
             clip_paths: List[Path] = []
             job["status"] = "rendering"
             for idx, (beat, ip) in enumerate(zip(beats, img_paths)):
