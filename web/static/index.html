@@ -86,6 +86,13 @@
   }
   textarea { min-height: 92px; resize: vertical; }
   .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .checks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+  .check-item {
+    display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600;
+    color: var(--text); background: #0f172a; border: 1px solid #334155;
+    border-radius: 8px; padding: 8px 10px; margin: 0; cursor: pointer;
+  }
+  .check-item input { width: auto; margin: 0; accent-color: var(--accent); }
   button {
     width: 100%;
     margin-top: 16px;
@@ -170,6 +177,37 @@
 
       <div class="row">
         <div>
+          <label for="size">Render Size</label>
+          <select id="size">
+            <option value="512x768" selected>9:16 Vertical (512×768 · Fast)</option>
+            <option value="720x1280">9:16 HD Vertical (720×1280)</option>
+            <option value="768x512">16:9 Landscape (768×512 · Fast)</option>
+            <option value="1280x720">16:9 HD Landscape (1280×720)</option>
+            <option value="768x768">1:1 Square (768×768)</option>
+          </select>
+        </div>
+        <div>
+          <label for="voiceName">Voiceover Voice</label>
+          <select id="voiceName">
+            <option value="en-US-AndrewNeural" selected>Andrew (US Male · Warm)</option>
+            <option value="en-US-AriaNeural">Aria (US Female · Bright)</option>
+            <option value="en-US-AvaNeural">Ava (US Female · Story)</option>
+            <option value="en-US-BrianNeural">Brian (US Male · Narrator)</option>
+            <option value="en-GB-SoniaNeural">Sonia (UK Female)</option>
+            <option value="en-IN-NeerjaNeural">Neerja (Indian Female)</option>
+            <option value="en-IN-PrabhatNeural">Prabhat (Indian Male)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="checks">
+        <label class="check-item"><input type="checkbox" id="optVoice" checked /> Voiceover</label>
+        <label class="check-item"><input type="checkbox" id="optCaptions" checked /> Captions</label>
+        <label class="check-item"><input type="checkbox" id="optMusic" checked /> Music</label>
+      </div>
+
+      <div class="row">
+        <div>
           <label for="model">Ollama Model</label>
           <select id="model"></select>
         </div>
@@ -218,6 +256,7 @@ async function loadMeta() {
         const opt = document.createElement('option');
         opt.value = key;
         opt.textContent = val.name;
+        if (key === 'comfyui-video') opt.selected = true;
         presetEl.appendChild(opt);
       }
       updatePresetHint();
@@ -240,7 +279,12 @@ async function loadMeta() {
 
 function updatePresetHint() {
   const p = presetsData[presetEl.value];
-  presetDescEl.textContent = p ? `${p.description} (${p.width}×${p.height} @ ${p.fps}fps)` : '';
+  presetDescEl.textContent = p ? p.description : '';
+  const sizeEl = document.getElementById('size');
+  if (p && sizeEl) {
+    const def = `${p.width}x${p.height}`;
+    if ([...sizeEl.options].some((o) => o.value === def)) sizeEl.value = def;
+  }
 }
 presetEl.addEventListener('change', updatePresetHint);
 
@@ -266,7 +310,7 @@ async function loadJobs(force = false) {
     lastJobsSig = sig;
 
     const openDetails = new Set(
-      [...jobsList.querySelectorAll('details[open]')].map((el) => el.dataset.jobId)
+      [...jobsList.querySelectorAll('details[open]')].map((el) => `${el.dataset.jobId}:${el.dataset.kind}`)
     );
     const existingVideos = new Map(
       [...jobsList.querySelectorAll('article.job')].map((el) => [el.dataset.jobId, el.querySelector('video')])
@@ -287,21 +331,32 @@ async function loadJobs(force = false) {
           ? `<div class="actions"><a href="#" onclick="deleteJob('${esc(j.id)}');return false;" style="color:#f87171">Delete</a></div>`
           : '');
       const errHtml = j.error ? `<pre style="color:#f87171">${esc(j.error)}</pre>` : '';
-      const isOpen = openDetails.has(j.id) ? ' open' : '';
+      const pOpen = openDetails.has(`${j.id}:prompt`) ? ' open' : '';
+      const beatsText = (j.storyboard?.beats || []).map((b, i) =>
+        `Beat ${i + 1} — ${b.heading}\n  Caption: ${b.caption || ''}\n  Image: ${b.image_prompt || ''}\n  Motion: ${b.motion_prompt || ''}`
+      ).join('\n\n');
+      const promptHtml = `<details data-job-id="${esc(j.id)}" data-kind="prompt"${pOpen}><summary>Prompt & Storyboard</summary><pre>PROMPT:\n${esc(j.prompt)}${beatsText ? `\n\nSTORYBOARD:\n${esc(beatsText)}` : ''}</pre></details>`;
+      const isOpen = openDetails.has(`${j.id}:logs`) ? ' open' : '';
       const logsHtml = (j.logs || []).length
-        ? `<details data-job-id="${esc(j.id)}"${isOpen}><summary>Logs (${j.logs.length})</summary><pre>${esc(j.logs.join('\n'))}</pre></details>`
+        ? `<details data-job-id="${esc(j.id)}" data-kind="logs"${isOpen}><summary>Logs (${j.logs.length})</summary><pre>${esc(j.logs.join('\n'))}</pre></details>`
         : '';
+      const flags = [
+        j.voice === false ? 'no voice' : 'voice',
+        j.captions === false ? 'no captions' : 'captions',
+        j.music === false ? 'no music' : 'music',
+      ].join(' · ');
       return `
         <article class="job" data-job-id="${esc(j.id)}">
           <div class="job-top">
             <div>
               <div class="job-title">${esc(title)}</div>
-              <div class="job-meta">${esc(j.preset)} · ${esc(j.model)} · ${j.duration}s (${j.width}×${j.height})${sizeMb}</div>
+              <div class="job-meta">${esc(j.preset)} · ${esc(j.model)} · ${j.duration}s (${j.width}×${j.height}) · ${flags}${sizeMb}</div>
             </div>
             <span class="badge ${badgeClass(j.status)}">${esc(j.status)}</span>
           </div>
           ${videoHtml}
           ${errHtml}
+          ${promptHtml}
           ${logsHtml}
         </article>`;
     }).join('');
@@ -339,12 +394,19 @@ document.getElementById('jobForm').addEventListener('submit', async (e) => {
   submitBtn.disabled = true;
   formMsg.textContent = 'Submitting job…';
   try {
+    const [wStr, hStr] = (document.getElementById('size').value || '512x768').split('x');
     const payload = {
       prompt: document.getElementById('prompt').value.trim(),
       preset: presetEl.value,
       model: modelEl.value || null,
       title: document.getElementById('title').value.trim() || null,
       duration: Number(document.getElementById('duration').value) || 12,
+      width: Number(wStr) || 512,
+      height: Number(hStr) || 768,
+      voice: document.getElementById('optVoice').checked,
+      voice_name: document.getElementById('voiceName').value,
+      captions: document.getElementById('optCaptions').checked,
+      music: document.getElementById('optMusic').checked,
     };
     const res = await fetch('/api/jobs', {
       method: 'POST',

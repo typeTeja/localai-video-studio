@@ -896,6 +896,8 @@ async def process_job(job_id: str):
         out_mp4 = OUTPUTS_DIR / f"{job_id}.mp4"
 
         job["status"] = "generating"
+        append_log(job_id, f"User prompt: {job['prompt']}")
+        append_log(job_id, f"Settings: preset={job['preset']}, size={job['width']}x{job['height']}, fps={job['fps']}, dur={job['duration']}s, voice={job.get('voice', True)} ({job.get('voice_name')}), captions={job.get('captions', True)}, music={job.get('music', True)}")
         append_log(job_id, f"Generating storyboard with Ollama ({job['model']})...")
         storyboard = await generate_storyboard(
             job["prompt"], job["preset"], job["model"], job["duration"], job.get("title")
@@ -903,6 +905,8 @@ async def process_job(job_id: str):
         job["storyboard"] = storyboard
         beats = storyboard.get("beats", [])
         append_log(job_id, f"Storyboard ready: '{storyboard.get('title')}' ({len(beats)} beats)")
+        for i, b in enumerate(beats):
+            append_log(job_id, f"Beat {i + 1} [{b.get('heading', '')}]: caption='{b.get('caption', '')}' | img='{b.get('image_prompt', '')[:140]}' | motion='{b.get('motion_prompt', '')[:140]}'")
 
         if job["preset"] == "comfyui-video":
             await unload_ollama(job["model"])
