@@ -2,8 +2,8 @@
 
 Two-part local LLM video generation studio:
 
-- **`web/`** — Lightweight FastAPI Web UI & reverse proxy (deploy in **Coolify** on `192.168.200.245`).
-- **`worker/`** — Render Worker API (runs on `192.168.200.246:8900` with Ollama, Playwright, Three.js, and FFmpeg `h264_nvenc`).
+- **`web/`** — Lightweight FastAPI Web UI & reverse proxy (deploy in **Coolify**).
+- **`worker/`** — Render Worker API (runs on your GPU server with Ollama, Playwright, Three.js, and FFmpeg `h264_nvenc`).
 
 ## Deploy `web/` in Coolify (via GitHub)
 
@@ -14,11 +14,11 @@ Two-part local LLM video generation studio:
    - **Port Exposes:** `8910`
    - **Healthcheck Path:** `/healthz`
 3. Set Environment Variables in Coolify:
-   - `WORKER_URL=http://192.168.200.246:8900`
-   - `STUDIO_USER=your_username`
-   - `STUDIO_PASS=your_strong_password`
-4. Set your domain (e.g. `https://videos.dotnetwork.in`) and deploy.
+   - `WORKER_URL=http://<WORKER_SERVER_IP>:8900`
+   - `STUDIO_USER=<YOUR_USERNAME>`
+   - `STUDIO_PASS=<YOUR_STRONG_PASSWORD>`
+4. Set your domain (e.g. `https://videos.example.com`) and deploy.
 
-## Worker (`worker/` on `192.168.200.246`)
+## Worker (`worker/`)
 
-Already running as `video-studio-worker.service` on port `8900`.
+Run `worker/main.py` via `uvicorn` on port `8900` (see `worker/video-studio-worker.service` for an example systemd unit).

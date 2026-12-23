@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
-WORKER_URL = os.environ.get("WORKER_URL", "http://192.168.200.246:8900").rstrip("/")
+WORKER_URL = os.environ.get("WORKER_URL", "http://127.0.0.1:8900").rstrip("/")
 STUDIO_USER = os.environ.get("STUDIO_USER", "")
 STUDIO_PASS = os.environ.get("STUDIO_PASS", "")
 STATIC_DIR = Path(__file__).parent / "static"
