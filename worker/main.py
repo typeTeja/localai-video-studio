@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 import httpx
+import edge_tts
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -20,6 +21,7 @@ JOBS_DIR = BASE_DIR / "jobs"
 OUTPUTS_DIR = BASE_DIR / "outputs"
 WORKER_DIR = BASE_DIR / "worker"
 SHARED_DIR = BASE_DIR / "shared"
+MUSIC_DIR = BASE_DIR / "music"
 STATE_FILE = BASE_DIR / "jobs_state.json"
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
@@ -28,7 +30,7 @@ DEFAULT_MODEL = os.environ.get("DEFAULT_OLLAMA_MODEL", "qwen2.5-coder:7b")
 DEFAULT_VOICE = os.environ.get("DEFAULT_TTS_VOICE", "en-US-AndrewNeural")
 EDGE_TTS_BIN = str(BASE_DIR / ".venv" / "bin" / "edge-tts")
 
-for d in (JOBS_DIR, OUTPUTS_DIR, WORKER_DIR):
+for d in (JOBS_DIR, OUTPUTS_DIR, WORKER_DIR, MUSIC_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 PRESETS: Dict[str, dict] = {
@@ -91,6 +93,8 @@ class JobRequest(BaseModel):
     fps: Optional[int] = Field(default=None, ge=12, le=30)
     voice: bool = Field(default=True)
     voice_name: Optional[str] = None
+    captions: bool = Field(default=True)
+    music: bool = Field(default=True)
 
 
 jobs: Dict[str, dict] = {}
@@ -401,7 +405,7 @@ def build_comfy_story_html(storyboard: dict, image_names: List[str], width: int,
 
     const beat = beats[idx] || {{ heading: DATA.title, caption: '', color: '#38bdf8' }};
     badgeEl.textContent = beat.heading || DATA.title || '';
-    captionEl.textContent = beat.caption || '';
+    captionEl.textContent = '';
     barEl.style.width = `${{(p * 100).toFixed(2)}}%`;
     barEl.style.background = beat.color || DATA.accent || '#38bdf8';
   }};
@@ -590,34 +594,125 @@ Title: {json.dumps(title)}"""
     return extract_html(raw)
 
 
-def synthesize_voiceover_sync(text: str, out_mp3: Path, voice_name: str):
-    return subprocess.run(
-        [EDGE_TTS_BIN, "--text", text, "--voice", voice_name, "--write-media", str(out_mp3)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+def format_ass_time(sec: float) -> str:
+    sec = max(0.0, sec)
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
 
 
-def mux_audio_sync(video_mp4: Path, audio_mp3: Path, out_mp4: Path):
-    return subprocess.run(
-        [
-            "ffmpeg", "-y",
-            "-i", str(video_mp4),
-            "-i", str(audio_mp3),
-            "-map", "0:v:0",
-            "-map", "1:a:0",
-            "-c:v", "copy",
-            "-c:a", "aac",
-            "-b:a", "160k",
-            "-af", "apad,loudnorm=I=-14:TP=-1.5",
-            "-shortest",
-            str(out_mp4),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
+def build_ass_captions(words: List[dict], width: int, height: int, out_ass: Path, chunk_size: int = 3):
+    font_size = max(36, int(min(width, height) * 0.072))
+    margin_v = int(height * 0.14) if height > width else int(height * 0.11)
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {width}\n"
+        f"PlayResY: {height}\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Default,DejaVu Sans,{font_size},&H00FFFFFF,&H0000E5FF,&H00000000,&H64000000,"
+        f"-1,0,0,0,100,100,0,0,1,4,2,2,40,40,{margin_v},1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
     )
+    lines: List[str] = []
+    for i in range(0, len(words), chunk_size):
+        chunk = words[i:i + chunk_size]
+        for active_idx, w in enumerate(chunk):
+            start = format_ass_time(w["start"])
+            end = format_ass_time(w["end"] if active_idx < len(chunk) - 1 else max(w["end"], w["start"] + 0.18))
+            parts = []
+            for j, cw in enumerate(chunk):
+                txt = cw["word"].replace("{", "").replace("}", "").replace("\\", "")
+                if j == active_idx:
+                    parts.append(r"{\c&H0038D9FF&\fscx110\fscy110}" + txt.upper() + r"{\c&H00FFFFFF&\fscx100\fscy100}")
+                else:
+                    parts.append(txt.upper())
+            lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{' '.join(parts)}")
+    out_ass.write_text(header + "\n".join(lines) + "\n")
+
+
+async def synthesize_voiceover_with_words(text: str, out_mp3: Path, voice_name: str) -> List[dict]:
+    comm = edge_tts.Communicate(text, voice_name, boundary="WordBoundary")
+    words: List[dict] = []
+    audio_chunks: List[bytes] = []
+    async for event in comm.stream():
+        etype = event.get("type")
+        if etype == "audio":
+            audio_chunks.append(event["data"])
+        elif etype == "WordBoundary":
+            start = event["offset"] / 1e7
+            dur = event["duration"] / 1e7
+            words.append({"word": event["text"], "start": round(start, 3), "end": round(start + dur, 3)})
+    out_mp3.write_bytes(b"".join(audio_chunks))
+    return words
+
+
+def pick_music_track() -> Optional[Path]:
+    tracks = [p for p in MUSIC_DIR.glob("*") if p.suffix.lower() in (".mp3", ".wav", ".m4a", ".ogg")]
+    return random.choice(tracks) if tracks else None
+
+
+def mux_media_sync(video_mp4: Path, audio_mp3: Optional[Path], ass_path: Optional[Path], duration: int, out_mp4: Path, music_enabled: bool):
+    inputs = ["-i", str(video_mp4)]
+    audio_idx = None
+    music_idx = None
+    if audio_mp3 and audio_mp3.exists():
+        audio_idx = len(inputs) // 2
+        inputs += ["-i", str(audio_mp3)]
+
+    custom_music = pick_music_track() if music_enabled else None
+    if music_enabled:
+        if custom_music:
+            music_idx = len(inputs) // 2
+            inputs += ["-stream_loop", "-1", "-i", str(custom_music)]
+        else:
+            # Subtle procedural ambient pad (no copyright / no external files needed)
+            fade_st = max(0.5, duration - 1.5)
+            pad = f"aevalsrc=0.14*sin(2*PI*220*t)+0.10*sin(2*PI*277.18*t)+0.10*sin(2*PI*329.63*t):s=44100:d={duration}"
+            music_idx = len(inputs) // 2
+            inputs += ["-f", "lavfi", "-i", pad]
+
+    cmd = ["ffmpeg", "-y", *inputs]
+    filter_parts: List[str] = []
+    map_args = ["-map", "0:v:0"]
+
+    if audio_idx is not None and music_idx is not None:
+        fade_st = max(0.5, duration - 1.5)
+        filter_parts.append(f"[{audio_idx}:a]apad,loudnorm=I=-14:TP=-1.5[vo]")
+        filter_parts.append(f"[{music_idx}:a]lowpass=f=900,volume=0.12,afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st}:d=1.4[bg]")
+        filter_parts.append("[vo][bg]amix=inputs=2:duration=first:dropout_transition=2[aout]")
+        map_args += ["-map", "[aout]"]
+    elif audio_idx is not None:
+        filter_parts.append(f"[{audio_idx}:a]apad,loudnorm=I=-14:TP=-1.5[aout]")
+        map_args += ["-map", "[aout]"]
+    elif music_idx is not None:
+        fade_st = max(0.5, duration - 1.5)
+        filter_parts.append(f"[{music_idx}:a]lowpass=f=900,volume=0.18,afade=t=in:st=0:d=0.8,afade=t=out:st={fade_st}:d=1.4[aout]")
+        map_args += ["-map", "[aout]"]
+
+    if filter_parts:
+        cmd += ["-filter_complex", ";".join(filter_parts)]
+    cmd += map_args
+
+    if ass_path and ass_path.exists():
+        safe_ass = str(ass_path).replace(":", r"\:")
+        cmd += ["-vf", f"ass={safe_ass}"]
+        # Re-encode video with NVENC (fallback to libx264) when burning captions
+        enc_cmd = cmd + ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(out_mp4)]
+        res = subprocess.run(enc_cmd, capture_output=True, text=True, timeout=120)
+        if res.returncode != 0:
+            fb_cmd = cmd + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(out_mp4)]
+            return subprocess.run(fb_cmd, capture_output=True, text=True, timeout=120)
+        return res
+    else:
+        cmd += ["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest", "-movflags", "+faststart", str(out_mp4)]
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=90)
 
 
 def run_render_sync(html_path: Path, out_mp4: Path, width: int, height: int, fps: int, duration: int):
@@ -724,24 +819,35 @@ async def process_job(job_id: str):
             if res.returncode != 0:
                 raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "render.mjs failed")
 
-        # Synthesize neural voiceover and mux into MP4 (if enabled)
+        # Synthesize neural voiceover + word-level ASS captions + subtle background music
+        audio_mp3: Optional[Path] = None
+        ass_path: Optional[Path] = None
         if job.get("voice", True):
             narration_parts = [b.get("caption", "") for b in beats if b.get("caption")]
             narration = " ".join(narration_parts).strip() or storyboard.get("title") or job["prompt"][:120]
             voice_name = job.get("voice_name") or DEFAULT_VOICE
             audio_mp3 = job_dir / "voiceover.mp3"
-            muxed_mp4 = OUTPUTS_DIR / f"{job_id}_vo.mp4"
-            append_log(job_id, f"Generating voiceover ({voice_name})...")
-            tts_res = await asyncio.to_thread(synthesize_voiceover_sync, narration, audio_mp3, voice_name)
-            if tts_res.returncode == 0 and audio_mp3.exists():
-                mux_res = await asyncio.to_thread(mux_audio_sync, out_mp4, audio_mp3, muxed_mp4)
-                if mux_res.returncode == 0 and muxed_mp4.exists():
-                    muxed_mp4.replace(out_mp4)
-                    append_log(job_id, "Voiceover muxed into MP4.")
-                else:
-                    append_log(job_id, f"Audio mux warning (keeping silent video): {mux_res.stderr[-160:]}")
+            append_log(job_id, f"Generating voiceover & word timings ({voice_name})...")
+            try:
+                words = await synthesize_voiceover_with_words(narration, audio_mp3, voice_name)
+                if job.get("captions", True) and words:
+                    ass_path = job_dir / "captions.ass"
+                    build_ass_captions(words, job["width"], job["height"], ass_path, chunk_size=3)
+                    append_log(job_id, f"Synced captions built ({len(words)} words).")
+            except Exception as tts_exc:
+                audio_mp3 = None
+                append_log(job_id, f"TTS warning (keeping silent video): {str(tts_exc)[:160]}")
+
+        music_on = bool(job.get("music", True))
+        if audio_mp3 or ass_path or music_on:
+            muxed_mp4 = OUTPUTS_DIR / f"{job_id}_final.mp4"
+            append_log(job_id, f"Mixing final video (voice={'on' if audio_mp3 else 'off'}, captions={'on' if ass_path else 'off'}, music={'on' if music_on else 'off'})...")
+            mux_res = await asyncio.to_thread(mux_media_sync, out_mp4, audio_mp3, ass_path, job["duration"], muxed_mp4, music_on)
+            if mux_res.returncode == 0 and muxed_mp4.exists():
+                muxed_mp4.replace(out_mp4)
+                append_log(job_id, "Final audio/captions mixed into MP4.")
             else:
-                append_log(job_id, f"TTS warning (keeping silent video): {tts_res.stderr[-160:]}")
+                append_log(job_id, f"Mix warning (keeping raw video): {mux_res.stderr[-200:]}")
 
         job["status"] = "done"
         job["output_file"] = out_mp4.name
@@ -836,6 +942,8 @@ async def create_job(req: JobRequest):
         "fps": req.fps or p["fps"],
         "voice": req.voice,
         "voice_name": req.voice_name or DEFAULT_VOICE,
+        "captions": req.captions,
+        "music": req.music,
         "status": "queued",
         "logs": [],
         "created_at": time.time(),
