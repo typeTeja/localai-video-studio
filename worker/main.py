@@ -1,9 +1,11 @@
 import asyncio
+import base64
 import json
 import math
 import os
 import random
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -105,6 +107,8 @@ class JobRequest(BaseModel):
     voice_name: Optional[str] = None
     captions: bool = Field(default=True)
     music: bool = Field(default=True)
+    character: Optional[str] = Field(default=None, max_length=400)
+    qa_check: bool = Field(default=True)
 
 
 jobs: Dict[str, dict] = {}
@@ -196,13 +200,17 @@ async def free_comfyui():
         pass
 
 
-async def generate_storyboard(prompt: str, preset: str, model: str, duration: int, title_hint: Optional[str]) -> dict:
-    num_beats = max(4, min(10, math.ceil(duration / 3.0))) if preset == "comfyui-video" else 4
+async def generate_storyboard(prompt: str, preset: str, model: str, duration: int, title_hint: Optional[str], character: Optional[str] = None) -> dict:
+    num_beats = max(4, min(10, math.ceil(duration / 2.5))) if preset == "comfyui-video" else 4
+    char_rule = f"\nCONSISTENT MAIN CHARACTER (include this exact description in EVERY beat's image_prompt): {character}\n" if character else ""
     system_msg = (
         "You are a video scriptwriter and visual director. "
         "Return ONLY valid JSON with no extra text. Schema:\n"
         "{\n"
         '  "title": "Short punchy title (max 6 words)",\n'
+        '  "youtube_title": "Catchy YouTube Shorts title with emoji (max 65 chars)",\n'
+        '  "youtube_description": "2-sentence kid-friendly description with 3 hashtags",\n'
+        '  "youtube_tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],\n'
         '  "accent": "#38bdf8",\n'
         '  "bg": "#0f172a",\n'
         '  "beats": [\n'
@@ -210,13 +218,14 @@ async def generate_storyboard(prompt: str, preset: str, model: str, duration: in
         '      "heading": "2-4 words",\n'
         '      "caption": "Short punchy line (max 10 words)",\n'
         '      "color": "#38bdf8",\n'
-        '      "image_prompt": "Rich vivid visual description for an AI image generator (style, subject, lighting, colors, composition)",\n'
-        '      "motion_prompt": "Clear camera and character motion description (e.g. bunny walks forward happily, butterflies flap wings and fly around, clouds drift slowly across the sky, flowers sway gently)"\n'
+        '      "image_prompt": "Rich vivid visual description for an AI image generator (style, exact character look, lighting, colors, composition)",\n'
+        '      "motion_prompt": "ONE simple gentle motion only (e.g. slow camera push-in, character smiles and blinks gently, soft breeze sways leaves). Avoid multiple complex actions."\n'
         "    }\n"
         "  ]\n"
         "}\n"
+        f"{char_rule}"
         f"Create exactly {num_beats} beats for a {duration}-second {preset} video. "
-        "Each beat must have a distinct, detailed image_prompt that matches the user's style and subject."
+        "Keep the main character's appearance 100% consistent in every image_prompt."
     )
     user_msg = f"Topic: {prompt}"
     if title_hint:
@@ -245,7 +254,43 @@ async def generate_storyboard(prompt: str, preset: str, model: str, duration: in
     return data
 
 
-async def comfyui_animate_image(image_path: Path, motion_prompt: str, out_mp4: Path, width: int = 512, height: int = 768, frames: int = 49, fps: int = 24, seed: Optional[int] = None):
+async def qa_check_clip(clip_path: Path, expected_desc: str, qa_model: str = "gemma4:e4b") -> dict:
+    """Extract a frame from near the end of a clip and ask Ollama vision model to inspect quality."""
+    frame_jpg = clip_path.parent / f"qa_{clip_path.stem}.jpg"
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-sseof", "-0.4", "-i", str(clip_path), "-vframes", "1", "-q:v", "4", str(frame_jpg)],
+        capture_output=True, text=True, timeout=20,
+    )
+    if res.returncode != 0 or not frame_jpg.exists():
+        return {"pass": True, "reason": "qa frame extraction skipped"}
+    try:
+        b64 = base64.b64encode(frame_jpg.read_bytes()).decode()
+        prompt = (
+            f"Inspect this animation frame. Expected scene: {expected_desc}. "
+            "Check for severe AI glitches: melted/deformed face, extra limbs, heavy blur smear, or main character completely missing. "
+            'Reply ONLY valid JSON: {"pass": true/false, "reason": "short 1-sentence reason"}'
+        )
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.post(
+                f"{OLLAMA_URL}/api/chat",
+                json={
+                    "model": qa_model,
+                    "messages": [{"role": "user", "content": prompt, "images": [b64]}],
+                    "stream": False,
+                    "format": "json",
+                    "options": {"temperature": 0.1},
+                },
+            )
+            r.raise_for_status()
+            parsed = extract_json(r.json().get("message", {}).get("content", "")) or {}
+            return {"pass": bool(parsed.get("pass", True)), "reason": str(parsed.get("reason", "ok"))[:160]}
+    except Exception as exc:
+        return {"pass": True, "reason": f"qa skipped: {str(exc)[:80]}"}
+    finally:
+        frame_jpg.unlink(missing_ok=True)
+
+
+async def comfyui_animate_image(image_path: Path, motion_prompt: str, out_mp4: Path, width: int = 512, height: int = 768, frames: int = 49, fps: int = 24, strength: float = 0.72, seed: Optional[int] = None):
     if seed is None:
         seed = random.randint(1, 2**31 - 1)
     # LTX-Video requires dimensions divisible by 32 and length = 8*k + 1
@@ -281,7 +326,7 @@ async def comfyui_animate_image(image_path: Path, motion_prompt: str, out_mp4: P
                     "height": h,
                     "length": length,
                     "batch_size": 1,
-                    "strength": 0.9,
+                    "strength": strength,
                 },
             },
             "7": {
@@ -902,7 +947,7 @@ async def process_job(job_id: str):
         append_log(job_id, f"Settings: preset={job['preset']}, size={job['width']}x{job['height']}, fps={job['fps']}, dur={job['duration']}s, voice={job.get('voice', True)} ({job.get('voice_name')}), captions={job.get('captions', True)}, music={job.get('music', True)}")
         append_log(job_id, f"Generating storyboard with Ollama ({job['model']})...")
         storyboard = await generate_storyboard(
-            job["prompt"], job["preset"], job["model"], job["duration"], job.get("title")
+            job["prompt"], job["preset"], job["model"], job["duration"], job.get("title"), job.get("character")
         )
         job["storyboard"] = storyboard
         beats = storyboard.get("beats", [])
@@ -916,30 +961,59 @@ async def process_job(job_id: str):
             img_w, img_h = (512, 768) if job["height"] >= job["width"] else (768, 512)
             # Phase 1: generate all keyframe images with Flux.2
             img_paths: List[Path] = []
+            char_prefix = f"{job['character'].strip()}. " if job.get("character") else ""
             for idx, beat in enumerate(beats):
-                img_prompt = beat.get("image_prompt") or f"{job['prompt']}, {beat.get('caption', '')}"
+                base_ip = beat.get("image_prompt") or f"{job['prompt']}, {beat.get('caption', '')}"
+                img_prompt = char_prefix + base_ip if (char_prefix and job["character"].strip().lower() not in base_ip.lower()) else base_ip
                 ip = job_dir / f"beat_{idx}.png"
                 append_log(job_id, f"Flux.2 generating keyframe {idx + 1}/{len(beats)} ({img_w}x{img_h})...")
                 await comfyui_generate_image(img_prompt, ip, width=img_w, height=img_h)
                 img_paths.append(ip)
+            # Save Beat 1 keyframe as thumbnail
+            if img_paths:
+                thumb_out = OUTPUTS_DIR / f"{job_id}_thumb.png"
+                shutil.copyfile(img_paths[0], thumb_out)
+                job["thumbnail_url"] = f"/outputs/{thumb_out.name}"
             await free_comfyui()
             append_log(job_id, "Freed Flux.2 VRAM before LTX-Video I2V.")
 
-            # Phase 2: animate each keyframe into a real motion MP4 clip with LTX-Video 2B
-            clip_dur = max(2.0, job["duration"] / max(1, len(beats)))
-            clip_frames = max(25, min(97, int(round(clip_dur * job["fps"]))))
-            # Snap to valid LTX length (8*k + 1)
+            # Phase 2: animate each keyframe into a real motion MP4 clip with LTX-Video 2B (tighter strength=0.72, <=57 frames)
+            clip_dur = max(1.8, job["duration"] / max(1, len(beats)))
+            clip_frames = max(25, min(57, int(round(clip_dur * job["fps"]))))
             clip_frames = max(25, ((clip_frames - 1) // 8) * 8 + 1)
             clip_paths: List[Path] = []
             job["status"] = "rendering"
             for idx, (beat, ip) in enumerate(zip(beats, img_paths)):
-                mp = beat.get("motion_prompt") or f"Smooth lively motion, {beat.get('caption', job['prompt'])}, natural camera movement"
+                mp = beat.get("motion_prompt") or "Slow gentle camera push-in, subtle natural blinking and breathing"
                 cp = job_dir / f"clip_{idx}.mp4"
-                append_log(job_id, f"LTX-Video animating clip {idx + 1}/{len(beats)} ({clip_frames} frames)...")
-                await comfyui_animate_image(ip, mp, cp, width=img_w, height=img_h, frames=clip_frames, fps=job["fps"])
+                append_log(job_id, f"LTX-Video animating clip {idx + 1}/{len(beats)} ({clip_frames} frames, strength=0.72)...")
+                await comfyui_animate_image(ip, mp, cp, width=img_w, height=img_h, frames=clip_frames, fps=job["fps"], strength=0.72)
                 clip_paths.append(cp)
             await free_comfyui()
-            append_log(job_id, "Freed LTX-Video VRAM. Stitching clips...")
+
+            # Phase 3 (Agentic Vision QA Critic): inspect end frames with gemma4:e4b and auto-retry bad clips once
+            if job.get("qa_check", True):
+                bad_indices = []
+                for idx, (beat, cp) in enumerate(zip(beats, clip_paths)):
+                    expected = f"{job.get('character') or ''} {beat.get('caption', '')}".strip()
+                    verdict = await qa_check_clip(cp, expected, qa_model="gemma4:e4b")
+                    if verdict["pass"]:
+                        append_log(job_id, f"QA PASS clip {idx + 1}/{len(beats)}: {verdict['reason']}")
+                    else:
+                        append_log(job_id, f"QA FAIL clip {idx + 1}/{len(beats)}: {verdict['reason']} — will retry with strength=0.58")
+                        bad_indices.append(idx)
+                await unload_ollama("gemma4:e4b")
+                if bad_indices:
+                    for idx in bad_indices:
+                        beat = beats[idx]
+                        ip = img_paths[idx]
+                        cp = clip_paths[idx]
+                        mp = "Very gentle slow camera push-in, subtle natural movement, keep subject face and body completely stable"
+                        append_log(job_id, f"LTX-Video retrying clip {idx + 1}/{len(beats)} (strength=0.58)...")
+                        await comfyui_animate_image(ip, mp, cp, width=img_w, height=img_h, frames=clip_frames, fps=job["fps"], strength=0.58)
+                    await free_comfyui()
+
+            append_log(job_id, "Stitching clips...")
 
             res = await asyncio.to_thread(concat_clips_sync, clip_paths, out_mp4, job["width"], job["height"], job["fps"])
             if res.returncode != 0:
@@ -1136,6 +1210,9 @@ async def create_job(req: JobRequest):
         "voice_name": req.voice_name or DEFAULT_VOICE,
         "captions": req.captions,
         "music": req.music,
+        "character": req.character,
+        "qa_check": req.qa_check,
+        "thumbnail_url": None,
         "status": "queued",
         "logs": [],
         "created_at": time.time(),
