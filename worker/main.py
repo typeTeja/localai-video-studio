@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import random
 import re
 import subprocess
 import time
@@ -21,16 +22,26 @@ WORKER_DIR = BASE_DIR / "worker"
 SHARED_DIR = BASE_DIR / "shared"
 STATE_FILE = BASE_DIR / "jobs_state.json"
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
 DEFAULT_MODEL = os.environ.get("DEFAULT_OLLAMA_MODEL", "qwen2.5-coder:7b")
 
 for d in (JOBS_DIR, OUTPUTS_DIR, WORKER_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 PRESETS: Dict[str, dict] = {
+    "comfyui-story": {
+        "name": "AI Animated Story (ComfyUI Flux.2)",
+        "description": "9:16 unique AI-generated scene per beat using ComfyUI Flux.2 Klein 4B, animated with smooth Ken Burns motion, crossfades & bold captions. Best for Pixar/kids/fantasy prompts.",
+        "width": 720,
+        "height": 1280,
+        "fps": 24,
+        "duration": 12,
+        "default_model": DEFAULT_MODEL,
+    },
     "zach-d-films": {
-        "name": "Zack D. Films 3D Explainer",
-        "description": "9:16 3D cartoon 'what if' short with studio sky, procedural 3D objects, camera motion, and bold lower-third captions.",
+        "name": "Zack D. Films 3D Explainer (Custom AI 3D)",
+        "description": "9:16 custom Three.js 3D scene written by Ollama per prompt (with auto-retry on errors), plus studio lighting, camera motion & bold captions.",
         "width": 720,
         "height": 1280,
         "fps": 24,
@@ -57,7 +68,7 @@ PRESETS: Dict[str, dict] = {
     },
 }
 
-app = FastAPI(title="LocalAI Video Studio Worker", version="1.0.0")
+app = FastAPI(title="LocalAI Video Studio Worker", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -69,7 +80,7 @@ app.add_middleware(
 
 class JobRequest(BaseModel):
     prompt: str = Field(..., min_length=3, max_length=2000)
-    preset: str = Field(default="hyperframes")
+    preset: str = Field(default="comfyui-story")
     model: Optional[str] = None
     title: Optional[str] = None
     duration: Optional[int] = Field(default=None, ge=3, le=60)
@@ -122,56 +133,30 @@ def extract_json(text: str) -> Optional[dict]:
         return None
 
 
-async def generate_storyboard(prompt: str, preset: str, model: str, duration: int, title_hint: Optional[str]) -> dict:
-    system_msg = (
-        "You are a video scriptwriter and motion-design director. "
-        "Return ONLY valid JSON with no extra text. Schema:\n"
-        "{\n"
-        '  "title": "Short punchy title (max 6 words)",\n'
-        '  "accent": "#38bdf8",\n'
-        '  "bg": "#0f172a",\n'
-        '  "beats": [\n'
-        '    {"heading": "2-4 words", "caption": "Short punchy line (max 10 words)", "color": "#38bdf8"}\n'
-        "  ]\n"
-        "}\n"
-        f"Create exactly 4 beats for a {duration}-second {preset} video. "
-        "Use the format: Hook -> Misconception/Context -> Twist/Mechanism -> Payoff."
-    )
-    user_msg = f"Topic: {prompt}"
-    if title_hint:
-        user_msg += f"\nPreferred title: {title_hint}"
+def extract_html(text: str) -> str:
+    text = text.strip()
+    fence = re.search(r"```(?:html)?\s*(<!doctype html.*?</html\s*>|<html.*?</html\s*>)\s*```", text, re.S | re.I)
+    if fence:
+        return fence.group(1).strip()
+    raw = re.search(r"(<!doctype html.*?</html\s*>|<html.*?</html\s*>)", text, re.S | re.I)
+    if raw:
+        return raw.group(1).strip()
+    return text
 
-    async with httpx.AsyncClient(timeout=90.0) as client:
-        resp = await client.post(
-            f"{OLLAMA_URL}/api/chat",
-            json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_msg},
-                    {"role": "user", "content": user_msg},
-                ],
-                "stream": False,
-                "format": "json",
-                "options": {"temperature": 0.6},
-            },
-        )
+
+async def ollama_chat(model: str, messages: list, fmt: Optional[str] = None, temperature: float = 0.6, timeout: float = 120.0) -> str:
+    payload: dict = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "options": {"temperature": temperature},
+    }
+    if fmt:
+        payload["format"] = fmt
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(f"{OLLAMA_URL}/api/chat", json=payload)
         resp.raise_for_status()
-        content = resp.json().get("message", {}).get("content", "")
-        data = extract_json(content) or {}
-
-    if not data.get("beats") or not isinstance(data["beats"], list):
-        data = {
-            "title": title_hint or prompt[:40],
-            "accent": "#38bdf8",
-            "bg": "#0f172a",
-            "beats": [
-                {"heading": "The Question", "caption": prompt[:60], "color": "#38bdf8"},
-                {"heading": "What Most Think", "caption": "It looks simple on the surface.", "color": "#a78bfa"},
-                {"heading": "The Twist", "caption": "Physics and timing change everything.", "color": "#f97316"},
-                {"heading": "The Takeaway", "caption": "Now you see how it really works.", "color": "#22c55e"},
-            ],
-        }
-    return data
+        return resp.json().get("message", {}).get("content", "")
 
 
 async def unload_ollama(model: str):
@@ -185,10 +170,245 @@ async def unload_ollama(model: str):
         pass
 
 
-def build_html(preset: str, storyboard: dict, width: int, height: int, duration: int) -> str:
-    safe_data = json.dumps(storyboard)
-    three_path = str(SHARED_DIR / "node_modules" / "three" / "build" / "three.min.js")
+async def free_comfyui():
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            await client.post(f"{COMFYUI_URL}/free", json={"unload_models": True, "free_memory": True})
+    except Exception:
+        pass
 
+
+async def generate_storyboard(prompt: str, preset: str, model: str, duration: int, title_hint: Optional[str]) -> dict:
+    system_msg = (
+        "You are a video scriptwriter and visual director. "
+        "Return ONLY valid JSON with no extra text. Schema:\n"
+        "{\n"
+        '  "title": "Short punchy title (max 6 words)",\n'
+        '  "accent": "#38bdf8",\n'
+        '  "bg": "#0f172a",\n'
+        '  "beats": [\n'
+        '    {\n'
+        '      "heading": "2-4 words",\n'
+        '      "caption": "Short punchy line (max 10 words)",\n'
+        '      "color": "#38bdf8",\n'
+        '      "image_prompt": "Rich vivid visual description for an AI image generator (style, subject, lighting, colors, composition)"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+        f"Create exactly 4 beats for a {duration}-second {preset} video. "
+        "Each beat must have a distinct, detailed image_prompt that matches the user's style and subject."
+    )
+    user_msg = f"Topic: {prompt}"
+    if title_hint:
+        user_msg += f"\nPreferred title: {title_hint}"
+
+    content = await ollama_chat(
+        model,
+        [{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}],
+        fmt="json",
+        temperature=0.6,
+    )
+    data = extract_json(content) or {}
+
+    if not data.get("beats") or not isinstance(data["beats"], list):
+        data = {
+            "title": title_hint or prompt[:40],
+            "accent": "#38bdf8",
+            "bg": "#0f172a",
+            "beats": [
+                {"heading": "Scene 1", "caption": prompt[:60], "color": "#38bdf8", "image_prompt": prompt},
+                {"heading": "Scene 2", "caption": "The story unfolds.", "color": "#a78bfa", "image_prompt": prompt + ", wide establishing shot"},
+                {"heading": "Scene 3", "caption": "The magical moment arrives.", "color": "#f97316", "image_prompt": prompt + ", dramatic close-up lighting"},
+                {"heading": "Scene 4", "caption": "A joyful ending.", "color": "#22c55e", "image_prompt": prompt + ", warm celebratory finale"},
+            ],
+        }
+    return data
+
+
+async def comfyui_generate_image(prompt: str, out_path: Path, width: int = 576, height: int = 1024, seed: Optional[int] = None):
+    if seed is None:
+        seed = random.randint(1, 2**31 - 1)
+
+    workflow = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "flux-2-klein-4b.safetensors", "weight_dtype": "fp8_e4m3fn"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "flux2"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "flux2-vae.safetensors"}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 0]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry, ugly, distorted, watermark, text, logo, low quality", "clip": ["2", 0]}},
+        "6": {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": width, "height": height, "batch_size": 1}},
+        "7": {
+            "class_type": "KSampler",
+            "inputs": {
+                "model": ["1", 0],
+                "positive": ["4", 0],
+                "negative": ["5", 0],
+                "latent_image": ["6", 0],
+                "seed": seed,
+                "steps": 4,
+                "cfg": 1.0,
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": 1.0,
+            },
+        },
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+        "9": {"class_type": "SaveImage", "inputs": {"filename_prefix": "vs_beat", "images": ["8", 0]}},
+    }
+
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        r = await client.post(f"{COMFYUI_URL}/prompt", json={"prompt": workflow})
+        if r.status_code != 200:
+            raise RuntimeError(f"ComfyUI /prompt error {r.status_code}: {r.text[:300]}")
+        prompt_id = r.json()["prompt_id"]
+
+        for _ in range(120):
+            await asyncio.sleep(1.5)
+            hr = await client.get(f"{COMFYUI_URL}/history/{prompt_id}")
+            if hr.status_code != 200:
+                continue
+            hist = hr.json()
+            if prompt_id in hist:
+                entry = hist[prompt_id]
+                status_info = entry.get("status", {})
+                if status_info.get("status_str") == "error":
+                    raise RuntimeError(f"ComfyUI error: {json.dumps(status_info)[:300]}")
+                outputs = entry.get("outputs", {})
+                for node_out in outputs.values():
+                    imgs = node_out.get("images", [])
+                    if imgs:
+                        img = imgs[0]
+                        vr = await client.get(
+                            f"{COMFYUI_URL}/view",
+                            params={
+                                "filename": img["filename"],
+                                "subfolder": img.get("subfolder", ""),
+                                "type": img.get("type", "output"),
+                            },
+                        )
+                        vr.raise_for_status()
+                        out_path.write_bytes(vr.content)
+                        return
+        raise RuntimeError(f"ComfyUI timed out waiting for prompt {prompt_id}")
+
+
+async def generate_custom_threejs_html(prompt: str, storyboard: dict, width: int, height: int, duration: int, model: str, prev_error: Optional[str] = None, prev_code: Optional[str] = None) -> str:
+    beats_json = json.dumps(storyboard.get("beats", []))
+    title = storyboard.get("title", "3D Explainer")
+    system_msg = f"""You are an expert Three.js WebGL developer. Write a single complete self-contained HTML file that renders a unique, colorful, playful 3D animated scene specifically matching the user's topic.
+
+STRICT RULES (must follow every single one):
+1. Return ONLY raw HTML starting with <!doctype html> and ending with </html>. No markdown fences or explanations.
+2. Import Three.js as an ES module from: import * as THREE from '/three/three.module.js';
+3. DO NOT use any external CDN URLs, fonts, images, or OrbitControls. Only core THREE geometries, lights, materials, groups, sprites, etc.
+4. Set canvas size to {width}x{height} (`renderer.setSize({width}, {height})`, `preserveDrawingBuffer: true`).
+5. Expose `window.renderAt = function(t) {{ ... }}` where `t` is time in seconds from 0 to {duration}. It MUST be deterministic (pure function of `t`), call `renderer.render(scene, camera)`, and update the HUD caption for the current beat.
+6. Call `window.renderAt(0);` at the end of the script.
+7. Build SPECIFIC 3D objects that actually depict the user's prompt (e.g., for a rainbow garden build a curved multi-color rainbow torus arc, blooming flowers, flying winged butterflies, fluffy white clouds, bright sky, green grass, bouncing cute character; for physics/science build the relevant mechanical props, particles, motion).
+8. Include a fixed bottom HUD showing the active beat's `heading` badge and bold white `caption` synced to `t`.
+Beats data to embed: {beats_json}
+Title: {json.dumps(title)}"""
+
+    if prev_error and prev_code:
+        messages = [
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": f"Topic: {prompt}"},
+            {"role": "assistant", "content": prev_code},
+            {"role": "user", "content": f"Your HTML failed with this exact browser error:\n{prev_error}\nFix the error and return the complete corrected HTML document only."},
+        ]
+    else:
+        messages = [
+            {"role": "system", "content": system_msg},
+            {"role": "user", "content": f"Topic: {prompt}\nDuration: {duration} seconds\nViewport: {width}x{height}"},
+        ]
+
+    raw = await ollama_chat(model, messages, fmt=None, temperature=0.45, timeout=150.0)
+    return extract_html(raw)
+
+
+def build_comfy_story_html(storyboard: dict, image_names: List[str], width: int, height: int, duration: int) -> str:
+    safe_data = json.dumps(storyboard)
+    safe_imgs = json.dumps(image_names)
+    return f"""<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; }}
+  html, body {{ margin: 0; padding: 0; width: {width}px; height: {height}px; overflow: hidden; background: #000; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }}
+  .slide {{ position: fixed; inset: 0; opacity: 0; overflow: hidden; }}
+  .slide img {{ width: 100%; height: 100%; object-fit: cover; transform-origin: center center; will-change: transform; }}
+  #vignette {{ position: fixed; inset: 0; pointer-events: none; background: linear-gradient(to bottom, rgba(0,0,0,0.42) 0%, transparent 22%, transparent 60%, rgba(0,0,0,0.78) 100%); }}
+  #hud {{ position: fixed; inset: 0; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; align-items: center; padding: 54px 40px 104px; }}
+  #badge {{ background: rgba(15, 23, 42, 0.72); color: #fff; font-weight: 800; font-size: 26px; letter-spacing: 0.06em; padding: 10px 24px; border-radius: 999px; text-transform: uppercase; backdrop-filter: blur(4px); }}
+  #caption {{ color: #fff; font-weight: 900; font-size: 48px; text-align: center; line-height: 1.12; text-shadow: 0 5px 22px rgba(0,0,0,0.75), 0 2px 0 rgba(0,0,0,0.85); max-width: 92%; }}
+  #barWrap {{ position: fixed; left: 40px; right: 40px; bottom: 44px; height: 7px; background: rgba(255,255,255,0.28); border-radius: 99px; overflow: hidden; }}
+  #bar {{ height: 100%; width: 0%; background: #fff; }}
+</style>
+</head>
+<body>
+<div id="slides"></div>
+<div id="vignette"></div>
+<div id="hud">
+  <div id="badge"></div>
+  <div id="caption"></div>
+</div>
+<div id="barWrap"><div id="bar"></div></div>
+<script>
+  const DATA = {safe_data};
+  const IMGS = {safe_imgs};
+  const DURATION = {duration};
+  const beats = DATA.beats || [];
+  const slidesWrap = document.getElementById('slides');
+  const badgeEl = document.getElementById('badge');
+  const captionEl = document.getElementById('caption');
+  const barEl = document.getElementById('bar');
+
+  const slideEls = IMGS.map((name, i) => {{
+    const div = document.createElement('div');
+    div.className = 'slide';
+    const img = document.createElement('img');
+    img.src = '/' + name;
+    div.appendChild(img);
+    slidesWrap.appendChild(div);
+    return {{ div, img, dir: i % 2 === 0 ? 1 : -1 }};
+  }});
+
+  const beatDur = DURATION / Math.max(1, slideEls.length);
+  const fadeDur = 0.45;
+
+  window.renderAt = function(t) {{
+    const p = Math.min(1, Math.max(0, t / DURATION));
+    const idx = Math.min(slideEls.length - 1, Math.floor(t / beatDur));
+    const localT = t - idx * beatDur;
+    const localP = Math.min(1, Math.max(0, localT / beatDur));
+
+    slideEls.forEach((s, i) => {{
+      if (i === idx) {{
+        s.div.style.opacity = '1';
+        const scale = s.dir > 0 ? (1.02 + 0.12 * localP) : (1.14 - 0.12 * localP);
+        const tx = s.dir * (-14 + 28 * localP);
+        s.img.style.transform = `scale(${{scale.toFixed(4)}}) translateX(${{tx.toFixed(1)}}px)`;
+      }} else if (i === idx - 1 && localT < fadeDur) {{
+        s.div.style.opacity = String(Math.max(0, 1 - localT / fadeDur));
+      }} else {{
+        s.div.style.opacity = '0';
+      }}
+    }});
+
+    const beat = beats[idx] || {{ heading: DATA.title, caption: '', color: '#38bdf8' }};
+    badgeEl.textContent = beat.heading || DATA.title || '';
+    captionEl.textContent = beat.caption || '';
+    barEl.style.width = `${{(p * 100).toFixed(2)}}%`;
+    barEl.style.background = beat.color || DATA.accent || '#38bdf8';
+  }};
+  window.renderAt(0);
+</script>
+</body>
+</html>"""
+
+
+def build_fallback_html(preset: str, storyboard: dict, width: int, height: int, duration: int) -> str:
+    safe_data = json.dumps(storyboard)
     if preset == "zach-d-films":
         return f"""<!doctype html>
 <html>
@@ -220,9 +440,7 @@ def build_html(preset: str, storyboard: dict, width: int, height: int, duration:
   const scene = new THREE.Scene();
   scene.background = new THREE.Color('#5da9f6');
   const camera = new THREE.PerspectiveCamera(42, W / H, 0.1, 100);
-
-  const ambient = new THREE.AmbientLight(0xffffff, 0.75);
-  scene.add(ambient);
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
   const sun = new THREE.DirectionalLight(0xffffff, 1.1);
   sun.position.set(6, 10, 8);
   scene.add(sun);
@@ -245,13 +463,7 @@ def build_html(preset: str, storyboard: dict, width: int, height: int, duration:
     new THREE.MeshStandardMaterial({{ color: '#fde68a', roughness: 0.5 }})
   );
   head.position.y = 1.8;
-  const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(1.7, 0.08, 12, 48),
-    new THREE.MeshStandardMaterial({{ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 0.5 }})
-  );
-  ring.rotation.x = Math.PI / 2;
-  ring.position.y = 0.2;
-  mainObj.add(body, head, ring);
+  mainObj.add(body, head);
   scene.add(mainObj);
 
   const badgeEl = document.getElementById('badge');
@@ -264,11 +476,9 @@ def build_html(preset: str, storyboard: dict, width: int, height: int, duration:
     badgeEl.textContent = beat.heading || DATA.title;
     captionEl.textContent = beat.caption || '';
     const angle = p * Math.PI * 2;
-    camera.position.set(Math.sin(angle * 0.6) * 5.2, 1.6 + Math.sin(p * Math.PI) * 0.7, 6.2 + Math.cos(angle * 0.5) * 0.8);
+    camera.position.set(Math.sin(angle * 0.6) * 5.2, 1.6, 6.2 + Math.cos(angle * 0.5) * 0.8);
     camera.lookAt(0, 0.5, 0);
     mainObj.rotation.y = angle;
-    mainObj.position.y = Math.sin(t * 2.5) * 0.15;
-    ring.scale.setScalar(1 + 0.35 * Math.abs(Math.sin(t * 3.0)));
     body.material.color.set(beat.color || DATA.accent || '#38bdf8');
     renderer.render(scene, camera);
   }};
@@ -277,7 +487,6 @@ def build_html(preset: str, storyboard: dict, width: int, height: int, duration:
 </body>
 </html>"""
 
-    # HyperFrames & Remotion clean motion-graphics HTML templates
     is_remotion = preset == "remotion"
     return f"""<!doctype html>
 <html>
@@ -345,52 +554,106 @@ def build_html(preset: str, storyboard: dict, width: int, height: int, duration:
 </html>"""
 
 
+def run_render_sync(html_path: Path, out_mp4: Path, width: int, height: int, fps: int, duration: int):
+    return subprocess.run(
+        [
+            "node",
+            str(WORKER_DIR / "render.mjs"),
+            str(html_path),
+            str(out_mp4),
+            str(width),
+            str(height),
+            str(fps),
+            str(duration),
+        ],
+        cwd=str(SHARED_DIR),
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
 async def process_job(job_id: str):
     global active_job_id
     active_job_id = job_id
     job = jobs[job_id]
     try:
+        job_dir = JOBS_DIR / job_id
+        job_dir.mkdir(parents=True, exist_ok=True)
+        html_path = job_dir / "scene.html"
+        out_mp4 = OUTPUTS_DIR / f"{job_id}.mp4"
+
         job["status"] = "generating"
         append_log(job_id, f"Generating storyboard with Ollama ({job['model']})...")
         storyboard = await generate_storyboard(
             job["prompt"], job["preset"], job["model"], job["duration"], job.get("title")
         )
         job["storyboard"] = storyboard
-        append_log(job_id, f"Storyboard ready: '{storyboard.get('title')}' ({len(storyboard.get('beats', []))} beats)")
+        beats = storyboard.get("beats", [])
+        append_log(job_id, f"Storyboard ready: '{storyboard.get('title')}' ({len(beats)} beats)")
 
-        await unload_ollama(job["model"])
-        append_log(job_id, "Unloaded Ollama model from VRAM.")
+        if job["preset"] == "comfyui-story":
+            await unload_ollama(job["model"])
+            append_log(job_id, "Unloaded Ollama model from VRAM before ComfyUI.")
+            image_names: List[str] = []
+            # Generate 576x1024 (portrait) or 1024x576 (landscape) to stay fast in 8 GB VRAM
+            img_w, img_h = (576, 1024) if job["height"] >= job["width"] else (1024, 576)
+            for idx, beat in enumerate(beats):
+                img_prompt = beat.get("image_prompt") or f"{job['prompt']}, {beat.get('caption', '')}"
+                name = f"beat_{idx}.png"
+                append_log(job_id, f"ComfyUI generating image {idx + 1}/{len(beats)} ({img_w}x{img_h})...")
+                await comfyui_generate_image(img_prompt, job_dir / name, width=img_w, height=img_h)
+                image_names.append(name)
+            await free_comfyui()
+            append_log(job_id, "Freed ComfyUI VRAM.")
+            html_path.write_text(build_comfy_story_html(storyboard, image_names, job["width"], job["height"], job["duration"]))
+            job["status"] = "rendering"
+            append_log(job_id, f"Rendering animated story {job['width']}x{job['height']} @ {job['fps']}fps...")
+            res = await asyncio.to_thread(run_render_sync, html_path, out_mp4, job["width"], job["height"], job["fps"], job["duration"])
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "render.mjs failed")
 
-        job_dir = JOBS_DIR / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
-        html_path = job_dir / "scene.html"
-        html_path.write_text(build_html(job["preset"], storyboard, job["width"], job["height"], job["duration"]))
-        out_mp4 = OUTPUTS_DIR / f"{job_id}.mp4"
+        elif job["preset"] == "zach-d-films":
+            prev_err, prev_code = None, None
+            rendered_ok = False
+            res = None
+            for attempt in range(1, 4):
+                append_log(job_id, f"Generating custom Three.js scene (attempt {attempt}/3) with {job['model']}...")
+                code = await generate_custom_threejs_html(
+                    job["prompt"], storyboard, job["width"], job["height"], job["duration"], job["model"], prev_err, prev_code
+                )
+                html_path.write_text(code)
+                if attempt == 1:
+                    await unload_ollama(job["model"])
+                    append_log(job_id, "Unloaded Ollama model from VRAM.")
+                job["status"] = "rendering"
+                append_log(job_id, f"Rendering custom 3D scene (attempt {attempt}/3)...")
+                res = await asyncio.to_thread(run_render_sync, html_path, out_mp4, job["width"], job["height"], job["fps"], job["duration"])
+                if res.returncode == 0:
+                    rendered_ok = True
+                    break
+                prev_err = (res.stderr or res.stdout or "Unknown JS error")[-600:]
+                prev_code = code
+                append_log(job_id, f"Attempt {attempt} failed: {prev_err.splitlines()[-1][:160]}")
+                job["status"] = "generating"
 
-        job["status"] = "rendering"
-        append_log(job_id, f"Rendering {job['width']}x{job['height']} @ {job['fps']}fps ({job['duration']}s)...")
+            if not rendered_ok:
+                append_log(job_id, "All custom 3D attempts failed — using safe fallback 3D template.")
+                html_path.write_text(build_fallback_html("zach-d-films", storyboard, job["width"], job["height"], job["duration"]))
+                job["status"] = "rendering"
+                res = await asyncio.to_thread(run_render_sync, html_path, out_mp4, job["width"], job["height"], job["fps"], job["duration"])
+                if res.returncode != 0:
+                    raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "Fallback render failed")
 
-        def run_render():
-            return subprocess.run(
-                [
-                    "node",
-                    str(WORKER_DIR / "render.mjs"),
-                    str(html_path),
-                    str(out_mp4),
-                    str(job["width"]),
-                    str(job["height"]),
-                    str(job["fps"]),
-                    str(job["duration"]),
-                ],
-                cwd=str(SHARED_DIR),
-                capture_output=True,
-                text=True,
-                timeout=300,
-            )
-
-        res = await asyncio.to_thread(run_render)
-        if res.returncode != 0:
-            raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "render.mjs failed")
+        else:
+            await unload_ollama(job["model"])
+            append_log(job_id, "Unloaded Ollama model from VRAM.")
+            html_path.write_text(build_fallback_html(job["preset"], storyboard, job["width"], job["height"], job["duration"]))
+            job["status"] = "rendering"
+            append_log(job_id, f"Rendering {job['width']}x{job['height']} @ {job['fps']}fps ({job['duration']}s)...")
+            res = await asyncio.to_thread(run_render_sync, html_path, out_mp4, job["width"], job["height"], job["fps"], job["duration"])
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "render.mjs failed")
 
         job["status"] = "done"
         job["output_file"] = out_mp4.name
@@ -424,18 +687,26 @@ async def on_startup():
 @app.get("/health")
 async def health():
     ollama_ok = False
+    comfy_ok = False
     models: List[str] = []
     try:
         async with httpx.AsyncClient(timeout=3.0) as client:
             r = await client.get(f"{OLLAMA_URL}/api/tags")
             if r.status_code == 200:
                 ollama_ok = True
-                models = [m["name"] for m in r.json().get("models", [])]
+                models = [m["name"] for m in r.json().get("models", []) if "embedding" not in m["name"]]
+    except Exception:
+        pass
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            r = await client.get(f"{COMFYUI_URL}/system_stats")
+            comfy_ok = r.status_code == 200
     except Exception:
         pass
     return {
         "status": "ok",
         "ollama_ok": ollama_ok,
+        "comfyui_ok": comfy_ok,
         "models": models,
         "active_job_id": active_job_id,
         "queue_size": job_queue.qsize(),
@@ -449,7 +720,7 @@ async def list_models():
         async with httpx.AsyncClient(timeout=5.0) as client:
             r = await client.get(f"{OLLAMA_URL}/api/tags")
             r.raise_for_status()
-            return {"models": [m["name"] for m in r.json().get("models", [])]}
+            return {"models": [m["name"] for m in r.json().get("models", []) if "embedding" not in m["name"]]}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}")
 
