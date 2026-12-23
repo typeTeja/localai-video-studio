@@ -1,0 +1,17 @@
+[Unit]
+Description=LocalAI Video Studio Render Worker API
+After=network.target
+
+[Service]
+Type=simple
+User=teja
+WorkingDirectory=/home/teja/video-studio
+Environment="PATH=/home/teja/video-studio/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+Environment="OLLAMA_URL=http://127.0.0.1:11434"
+Environment="DEFAULT_OLLAMA_MODEL=qwen2.5-coder:7b"
+ExecStart=/home/teja/video-studio/.venv/bin/uvicorn worker.main:app --host 0.0.0.0 --port 8900
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
