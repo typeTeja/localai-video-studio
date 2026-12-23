@@ -207,8 +207,8 @@ def build_html(preset: str, storyboard: dict, width: int, height: int, duration:
   <div id="badge"></div>
   <div id="caption"></div>
 </div>
-<script src="file://{three_path}"></script>
-<script>
+<script type="module">
+  import * as THREE from '/three/three.module.js';
   const DATA = {safe_data};
   const DURATION = {duration};
   const W = {width}, H = {height};
@@ -498,6 +498,22 @@ async def get_job(job_id: str):
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
     return jobs[job_id]
+
+
+@app.delete("/jobs/{job_id}")
+async def delete_job(job_id: str):
+    if job_id not in jobs:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if active_job_id == job_id:
+        raise HTTPException(status_code=409, detail="Cannot delete active job")
+    out_file = jobs[job_id].get("output_file")
+    if out_file:
+        p = OUTPUTS_DIR / Path(out_file).name
+        if p.exists():
+            p.unlink()
+    del jobs[job_id]
+    save_state()
+    return {"deleted": job_id}
 
 
 @app.get("/outputs/{filename}")

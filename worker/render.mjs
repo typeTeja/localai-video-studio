@@ -1,7 +1,12 @@
 import { chromium } from 'playwright';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const THREE_DIR = path.resolve(__dirname, '..', 'shared', 'node_modules', 'three', 'build');
 
 const [, , htmlPath, outMp4, widthArg, heightArg, fpsArg, durationArg] = process.argv;
 
@@ -19,6 +24,44 @@ const frameDir = path.join(path.dirname(outMp4), 'frames_' + path.basename(outMp
 
 fs.mkdirSync(frameDir, { recursive: true });
 
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+function startStaticServer(htmlFile) {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      let filePath;
+      if (urlPath.startsWith('/three/')) {
+        filePath = path.join(THREE_DIR, path.basename(urlPath));
+      } else if (urlPath === '/' || urlPath === '/scene.html') {
+        filePath = path.resolve(htmlFile);
+      } else {
+        filePath = path.join(path.dirname(path.resolve(htmlFile)), path.basename(urlPath));
+      }
+      if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        res.end('Not found: ' + urlPath);
+        return;
+      }
+      const ext = path.extname(filePath);
+      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, url: `http://127.0.0.1:${addr.port}/scene.html` });
+    });
+  });
+}
+
 function runFfmpeg(args) {
   return new Promise((resolve, reject) => {
     const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -32,6 +75,8 @@ function runFfmpeg(args) {
 }
 
 async function main() {
+  const { server, url } = await startStaticServer(htmlPath);
+  const pageErrors = [];
   const launchArgs = [
     '--no-sandbox',
     '--disable-setuid-sandbox',
@@ -43,12 +88,20 @@ async function main() {
     '--ignore-gpu-blocklist',
   ];
 
-  const browser = await chromium.launch({ headless: true, args: launchArgs });
+  let browser;
   try {
+    browser = await chromium.launch({ headless: true, args: launchArgs });
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
-    const fileUrl = 'file://' + path.resolve(htmlPath);
-    await page.goto(fileUrl, { waitUntil: 'load', timeout: 30000 });
-    await page.waitForFunction(() => typeof window.renderAt === 'function', { timeout: 15000 });
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') pageErrors.push(msg.text());
+    });
+
+    await page.goto(url, { waitUntil: 'load', timeout: 30000 });
+    await page.waitForFunction(() => typeof window.renderAt === 'function', { timeout: 10000 }).catch((err) => {
+      const detail = pageErrors.length ? ` | Page errors: ${pageErrors.join(' ; ')}` : '';
+      throw new Error(`${err.message}${detail}`);
+    });
 
     for (let i = 0; i < totalFrames; i++) {
       const t = i / fps;
@@ -57,7 +110,8 @@ async function main() {
       await page.screenshot({ path: framePath, type: 'png' });
     }
   } finally {
-    await browser.close();
+    if (browser) await browser.close();
+    server.close();
   }
 
   const inputPattern = path.join(frameDir, 'frame_%05d.png');

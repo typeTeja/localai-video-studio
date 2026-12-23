@@ -254,28 +254,45 @@ function esc(s) {
   return String(s || '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
-async function loadJobs() {
+let lastJobsSig = '';
+
+async function loadJobs(force = false) {
   try {
     const res = await fetch('/api/jobs');
     const data = await res.json();
     const list = data.jobs || [];
+    const sig = JSON.stringify(list.map((j) => [j.id, j.status, (j.logs || []).length, j.output_url, j.error]));
+    if (!force && sig === lastJobsSig) return;
+    lastJobsSig = sig;
+
+    const openDetails = new Set(
+      [...jobsList.querySelectorAll('details[open]')].map((el) => el.dataset.jobId)
+    );
+    const existingVideos = new Map(
+      [...jobsList.querySelectorAll('article.job')].map((el) => [el.dataset.jobId, el.querySelector('video')])
+    );
+
     if (!list.length) {
       jobsList.innerHTML = '<div class="empty">No videos yet. Submit a prompt on the left!</div>';
       return;
     }
+
     jobsList.innerHTML = list.map((j) => {
       const title = j.storyboard?.title || j.title || j.prompt.slice(0, 60);
       const sizeMb = j.size_bytes ? ` · ${(j.size_bytes / 1048576).toFixed(2)} MB` : '';
       const videoHtml = j.status === 'done' && j.output_url
-        ? `<video controls preload="metadata" src="${esc(j.output_url)}"></video>
-           <div class="actions"><a href="${esc(j.output_url)}" download>Download MP4</a></div>`
-        : '';
+        ? `<div class="video-slot" data-job-id="${esc(j.id)}"></div>
+           <div class="actions"><a href="${esc(j.output_url)}" download>Download MP4</a><a href="#" onclick="deleteJob('${esc(j.id)}');return false;" style="color:#f87171">Delete</a></div>`
+        : (j.status === 'failed'
+          ? `<div class="actions"><a href="#" onclick="deleteJob('${esc(j.id)}');return false;" style="color:#f87171">Delete</a></div>`
+          : '');
       const errHtml = j.error ? `<pre style="color:#f87171">${esc(j.error)}</pre>` : '';
+      const isOpen = openDetails.has(j.id) ? ' open' : '';
       const logsHtml = (j.logs || []).length
-        ? `<details><summary>Logs (${j.logs.length})</summary><pre>${esc(j.logs.join('\n'))}</pre></details>`
+        ? `<details data-job-id="${esc(j.id)}"${isOpen}><summary>Logs (${j.logs.length})</summary><pre>${esc(j.logs.join('\n'))}</pre></details>`
         : '';
       return `
-        <article class="job">
+        <article class="job" data-job-id="${esc(j.id)}">
           <div class="job-top">
             <div>
               <div class="job-title">${esc(title)}</div>
@@ -288,9 +305,33 @@ async function loadJobs() {
           ${logsHtml}
         </article>`;
     }).join('');
+
+    for (const j of list) {
+      if (j.status === 'done' && j.output_url) {
+        const slot = jobsList.querySelector(`.video-slot[data-job-id="${j.id}"]`);
+        if (!slot) continue;
+        const prev = existingVideos.get(j.id);
+        if (prev && prev.getAttribute('src') === j.output_url) {
+          slot.appendChild(prev);
+        } else {
+          const v = document.createElement('video');
+          v.controls = true;
+          v.preload = 'metadata';
+          v.src = j.output_url;
+          slot.appendChild(v);
+        }
+      }
+    }
   } catch (e) {
-    jobsList.innerHTML = '<div class="empty">Unable to fetch jobs from worker.</div>';
+    if (!lastJobsSig) {
+      jobsList.innerHTML = '<div class="empty">Unable to fetch jobs from worker.</div>';
+    }
   }
+}
+
+async function deleteJob(id) {
+  await fetch(`/api/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  await loadJobs(true);
 }
 
 document.getElementById('jobForm').addEventListener('submit', async (e) => {
