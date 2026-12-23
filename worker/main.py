@@ -34,6 +34,15 @@ for d in (JOBS_DIR, OUTPUTS_DIR, WORKER_DIR, MUSIC_DIR):
     d.mkdir(parents=True, exist_ok=True)
 
 PRESETS: Dict[str, dict] = {
+    "comfyui-video": {
+        "name": "AI Real Motion Video (Flux.2 + LTX-Video I2V)",
+        "description": "9:16 real AI-animated video! Generates a scene image per beat with Flux.2 Klein 4B, then animates real motion (walking, flying, clouds moving) with LTX-Video 2B + voiceover + synced captions + music.",
+        "width": 512,
+        "height": 768,
+        "fps": 24,
+        "duration": 12,
+        "default_model": DEFAULT_MODEL,
+    },
     "comfyui-story": {
         "name": "AI Animated Story (ComfyUI Flux.2)",
         "description": "9:16 unique AI-generated scene per beat using ComfyUI Flux.2 Klein 4B, animated with smooth Ken Burns motion, crossfades & bold captions. Best for Pixar/kids/fantasy prompts.",
@@ -199,7 +208,8 @@ async def generate_storyboard(prompt: str, preset: str, model: str, duration: in
         '      "heading": "2-4 words",\n'
         '      "caption": "Short punchy line (max 10 words)",\n'
         '      "color": "#38bdf8",\n'
-        '      "image_prompt": "Rich vivid visual description for an AI image generator (style, subject, lighting, colors, composition)"\n'
+        '      "image_prompt": "Rich vivid visual description for an AI image generator (style, subject, lighting, colors, composition)",\n'
+        '      "motion_prompt": "Clear camera and character motion description (e.g. bunny walks forward happily, butterflies flap wings and fly around, clouds drift slowly across the sky, flowers sway gently)"\n'
         "    }\n"
         "  ]\n"
         "}\n"
@@ -231,6 +241,147 @@ async def generate_storyboard(prompt: str, preset: str, model: str, duration: in
             ],
         }
     return data
+
+
+async def comfyui_animate_image(image_path: Path, motion_prompt: str, out_mp4: Path, width: int = 512, height: int = 768, frames: int = 49, fps: int = 24, seed: Optional[int] = None):
+    if seed is None:
+        seed = random.randint(1, 2**31 - 1)
+    # LTX-Video requires dimensions divisible by 32 and length = 8*k + 1
+    w = max(256, (width // 32) * 32)
+    h = max(256, (height // 32) * 32)
+    length = max(9, ((frames - 1) // 8) * 8 + 1)
+
+    async with httpx.AsyncClient(timeout=300.0) as client:
+        with open(image_path, "rb") as f:
+            ur = await client.post(
+                f"{COMFYUI_URL}/upload/image",
+                files={"image": (image_path.name, f, "image/png")},
+                data={"overwrite": "true"},
+            )
+        if ur.status_code != 200:
+            raise RuntimeError(f"ComfyUI /upload/image error {ur.status_code}: {ur.text[:300]}")
+        uploaded_name = ur.json()["name"]
+
+        workflow = {
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "ltx-video-2b-v0.9.5.safetensors"}},
+            "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "t5xxl_fp8_e4m3fn_scaled.safetensors", "type": "ltxv"}},
+            "3": {"class_type": "LoadImage", "inputs": {"image": uploaded_name}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": motion_prompt, "clip": ["2", 0]}},
+            "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "low quality, worst quality, deformed, distorted, static, blurry, jittery, watermark, text", "clip": ["2", 0]}},
+            "6": {
+                "class_type": "LTXVImgToVideo",
+                "inputs": {
+                    "positive": ["4", 0],
+                    "negative": ["5", 0],
+                    "vae": ["1", 2],
+                    "image": ["3", 0],
+                    "width": w,
+                    "height": h,
+                    "length": length,
+                    "batch_size": 1,
+                    "strength": 0.9,
+                },
+            },
+            "7": {
+                "class_type": "LTXVConditioning",
+                "inputs": {
+                    "positive": ["6", 0],
+                    "negative": ["6", 1],
+                    "frame_rate": float(fps),
+                },
+            },
+            "8": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
+            "9": {
+                "class_type": "LTXVScheduler",
+                "inputs": {
+                    "steps": 20,
+                    "max_shift": 2.05,
+                    "base_shift": 0.95,
+                    "stretch": True,
+                    "terminal": 0.1,
+                    "latent": ["6", 2],
+                },
+            },
+            "10": {
+                "class_type": "SamplerCustom",
+                "inputs": {
+                    "model": ["1", 0],
+                    "add_noise": True,
+                    "noise_seed": seed,
+                    "cfg": 3.0,
+                    "positive": ["7", 0],
+                    "negative": ["7", 1],
+                    "sampler": ["8", 0],
+                    "sigmas": ["9", 0],
+                    "latent_image": ["6", 2],
+                },
+            },
+            "11": {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["1", 2]}},
+            "12": {"class_type": "CreateVideo", "inputs": {"images": ["11", 0], "fps": float(fps)}},
+            "13": {"class_type": "SaveVideo", "inputs": {"video": ["12", 0], "filename_prefix": "vs_ltx", "format": "mp4", "codec": "h264"}},
+        }
+
+        r = await client.post(f"{COMFYUI_URL}/prompt", json={"prompt": workflow})
+        if r.status_code != 200:
+            raise RuntimeError(f"ComfyUI LTX /prompt error {r.status_code}: {r.text[:400]}")
+        prompt_id = r.json()["prompt_id"]
+
+        for _ in range(300):
+            await asyncio.sleep(2.0)
+            hr = await client.get(f"{COMFYUI_URL}/history/{prompt_id}")
+            if hr.status_code != 200:
+                continue
+            hist = hr.json()
+            if prompt_id in hist:
+                entry = hist[prompt_id]
+                status_info = entry.get("status", {})
+                if status_info.get("status_str") == "error":
+                    raise RuntimeError(f"ComfyUI LTX error: {json.dumps(status_info)[:400]}")
+                outputs = entry.get("outputs", {})
+                for node_out in outputs.values():
+                    items = node_out.get("videos") or node_out.get("gifs") or node_out.get("images") or []
+                    if items:
+                        it = items[0]
+                        vr = await client.get(
+                            f"{COMFYUI_URL}/view",
+                            params={
+                                "filename": it["filename"],
+                                "subfolder": it.get("subfolder", ""),
+                                "type": it.get("type", "output"),
+                            },
+                        )
+                        vr.raise_for_status()
+                        out_mp4.write_bytes(vr.content)
+                        return
+        raise RuntimeError(f"ComfyUI LTX timed out waiting for prompt {prompt_id}")
+
+
+def concat_clips_sync(clip_paths: List[Path], out_mp4: Path, width: int, height: int, fps: int):
+    list_file = out_mp4.parent / f"concat_{out_mp4.stem}.txt"
+    list_file.write_text("\n".join(f"file '{p.resolve()}'" for p in clip_paths) + "\n")
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+                "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={fps}",
+                "-c:v", "h264_nvenc", "-preset", "p4", "-cq", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                str(out_mp4),
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+        if res.returncode != 0:
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file),
+                    "-vf", f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={fps}",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                    str(out_mp4),
+                ],
+                capture_output=True, text=True, timeout=120,
+            )
+        return res
+    finally:
+        list_file.unlink(missing_ok=True)
 
 
 async def comfyui_generate_image(prompt: str, out_path: Path, width: int = 576, height: int = 1024, seed: Optional[int] = None):
@@ -753,7 +904,40 @@ async def process_job(job_id: str):
         beats = storyboard.get("beats", [])
         append_log(job_id, f"Storyboard ready: '{storyboard.get('title')}' ({len(beats)} beats)")
 
-        if job["preset"] == "comfyui-story":
+        if job["preset"] == "comfyui-video":
+            await unload_ollama(job["model"])
+            append_log(job_id, "Unloaded Ollama model from VRAM before Flux.2.")
+            img_w, img_h = (512, 768) if job["height"] >= job["width"] else (768, 512)
+            # Phase 1: generate all keyframe images with Flux.2
+            img_paths: List[Path] = []
+            for idx, beat in enumerate(beats):
+                img_prompt = beat.get("image_prompt") or f"{job['prompt']}, {beat.get('caption', '')}"
+                ip = job_dir / f"beat_{idx}.png"
+                append_log(job_id, f"Flux.2 generating keyframe {idx + 1}/{len(beats)} ({img_w}x{img_h})...")
+                await comfyui_generate_image(img_prompt, ip, width=img_w, height=img_h)
+                img_paths.append(ip)
+            await free_comfyui()
+            append_log(job_id, "Freed Flux.2 VRAM before LTX-Video I2V.")
+
+            # Phase 2: animate each keyframe into a real motion MP4 clip with LTX-Video 2B
+            clip_dur = max(2.0, job["duration"] / max(1, len(beats)))
+            clip_frames = max(25, min(73, int(round(clip_dur * job["fps"]))))
+            clip_paths: List[Path] = []
+            job["status"] = "rendering"
+            for idx, (beat, ip) in enumerate(zip(beats, img_paths)):
+                mp = beat.get("motion_prompt") or f"Smooth lively motion, {beat.get('caption', job['prompt'])}, natural camera movement"
+                cp = job_dir / f"clip_{idx}.mp4"
+                append_log(job_id, f"LTX-Video animating clip {idx + 1}/{len(beats)} ({clip_frames} frames)...")
+                await comfyui_animate_image(ip, mp, cp, width=img_w, height=img_h, frames=clip_frames, fps=job["fps"])
+                clip_paths.append(cp)
+            await free_comfyui()
+            append_log(job_id, "Freed LTX-Video VRAM. Stitching clips...")
+
+            res = await asyncio.to_thread(concat_clips_sync, clip_paths, out_mp4, job["width"], job["height"], job["fps"])
+            if res.returncode != 0:
+                raise RuntimeError(res.stderr[-500:] or res.stdout[-500:] or "Clip concat failed")
+
+        elif job["preset"] == "comfyui-story":
             await unload_ollama(job["model"])
             append_log(job_id, "Unloaded Ollama model from VRAM before ComfyUI.")
             image_names: List[str] = []
