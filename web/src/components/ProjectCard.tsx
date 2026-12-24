@@ -12,8 +12,10 @@ export function ProjectCard({ job }: { job: Job }) {
   const title = job.storyboard?.title || job.title || job.prompt.slice(0, 40);
   const isDone = job.status === "done";
   const isFail = job.status === "failed";
-  const statusLabel = isDone ? "Ready" : isFail ? "Failed" : job.status;
+  const pct = job.progress ?? (isDone ? 100 : 12);
+  const statusLabel = isDone ? "Ready" : isFail ? "Failed" : `${pct}%`;
   const dotColor = isDone ? "bg-emerald-400" : isFail ? "bg-rose-400" : "bg-orange-400 animate-pulse";
+  const engineTag = job.preset === "comfyui-video" ? (job.engine === "wan22" ? "Wan 2.2" : "LTX-2B") : job.preset;
 
   return (
     <Link
@@ -47,11 +49,11 @@ export function ProjectCard({ job }: { job: Job }) {
       <div className="relative z-10 p-3">
         <h3 className="line-clamp-1 text-sm font-bold text-white">{title}</h3>
         <p className="mt-0.5 truncate text-[11px] text-stone-300/80">
-          {job.preset} · {job.model}
+          {engineTag} · {job.width}×{job.height}
         </p>
         {!isDone && !isFail && (
-          <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-white/15">
-            <div className="h-full w-2/3 animate-pulse rounded-full bg-orange-400" />
+          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+            <div className="h-full rounded-full bg-orange-400 transition-all duration-500" style={{ width: `${Math.max(8, pct)}%` }} />
           </div>
         )}
       </div>

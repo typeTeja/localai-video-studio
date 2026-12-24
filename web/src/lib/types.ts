@@ -9,9 +9,12 @@ export interface HealthInfo {
   version: string;
   orchestrator: string;
   ollama_ok: boolean;
+  ollama_host?: string;
   comfyui_ok: boolean;
+  wan22_ok?: boolean;
   db_ok: boolean;
   redis_ok: boolean;
+  s3_ok?: boolean;
   gpu?: GpuStats | null;
   disk_free_gb?: number;
   models: string[];
@@ -27,6 +30,14 @@ export interface PresetInfo {
   fps: number;
   duration: number;
   default_model: string;
+  default_engine?: string;
+}
+
+export interface EngineInfo {
+  id: string;
+  label: string;
+  description: string;
+  ready?: boolean;
 }
 
 export interface VoiceInfo {
@@ -41,6 +52,7 @@ export interface Beat {
   caption?: string;
   image_prompt?: string;
   motion_prompt?: string;
+  duration_sec?: number | null;
   image_file?: string | null;
   clip_file?: string | null;
   qa_pass?: boolean | null;
@@ -70,6 +82,7 @@ export interface Job {
   character_id?: string | null;
   character?: string | null;
   preset: string;
+  engine?: string;
   model: string;
   duration: number;
   width: number;
@@ -82,9 +95,13 @@ export interface Job {
   music_track?: string | null;
   qa_check: boolean;
   status: string;
+  progress?: number;
+  stage?: string | null;
   output_file?: string | null;
   output_url?: string | null;
   thumbnail_url?: string | null;
+  s3_video_key?: string | null;
+  s3_thumb_key?: string | null;
   size_bytes?: number | null;
   storyboard?: Storyboard | null;
   beats?: Beat[];

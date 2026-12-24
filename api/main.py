@@ -2,29 +2,31 @@ import asyncio
 import shutil
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urlparse
 
 import httpx
-import redis
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import db, storage
-from .agents.comfyui import comfyui_gpu_stats, comfyui_ping
+from . import db, queue_manager, storage
+from .agents.codegen import ollama_embed
+from .agents.comfyui import comfyui_gpu_stats, comfyui_ping, wan22_available
 from .agents.pipeline import retry_single_beat, run_job_pipeline
 from .config import (
+    DEFAULT_VIDEO_ENGINE,
     DEFAULT_VOICE,
     JOBS_DIR,
     MUSIC_DIR,
     OLLAMA_URL,
     OUTPUTS_DIR,
     PRESETS,
-    REDIS_URL,
+    VIDEO_ENGINES,
     VOICES,
 )
 
-app = FastAPI(title="LocalAI Video Studio API", version="4.0.0")
+app = FastAPI(title="LocalAI Video Studio API", version="5.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -33,14 +35,13 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-job_queue: asyncio.Queue = asyncio.Queue()
 active_job_id: Optional[str] = None
-redis_client = redis.from_url(REDIS_URL, decode_responses=True) if REDIS_URL else None
 
 
 class JobRequest(BaseModel):
     prompt: str = Field(..., min_length=3, max_length=2000)
     preset: str = Field(default="comfyui-video")
+    engine: Optional[str] = Field(default=None)
     model: Optional[str] = None
     title: Optional[str] = None
     duration: Optional[int] = Field(default=None, ge=3, le=60)
@@ -68,37 +69,41 @@ class BeatRetryRequest(BaseModel):
     motion_prompt: Optional[str] = None
 
 
-def _redis_ping() -> bool:
-    if not redis_client:
-        return False
-    try:
-        return bool(redis_client.ping())
-    except Exception:
-        return False
+class SimilarRequest(BaseModel):
+    prompt: str = Field(..., min_length=3, max_length=2000)
 
 
 async def worker_loop():
     global active_job_id
     while True:
-        task = await job_queue.get()
+        task = await queue_manager.dequeue_task(timeout=3)
+        if not task:
+            await asyncio.sleep(0.2)
+            continue
         job_id = task["job_id"]
+        if not db.get_job(job_id):
+            continue
         active_job_id = job_id
         try:
-            if task["type"] == "retry_beat":
+            if task.get("type") == "retry_beat":
                 await retry_single_beat(job_id, task["beat_index"], task.get("image_prompt"), task.get("motion_prompt"))
             else:
                 await run_job_pipeline(job_id)
         except Exception as exc:
-            db.update_job(job_id, status="failed", error=str(exc))
+            db.update_job(job_id, status="failed", stage="Failed", error=str(exc))
             db.append_log(job_id, f"FAILED: {exc}")
         finally:
             active_job_id = None
-            job_queue.task_done()
 
 
 @app.on_event("startup")
 async def on_startup():
     db.init_db()
+    # Recover any jobs stuck in generating/rendering before a restart when queue is empty
+    if queue_manager.queue_length() == 0:
+        for row in db.list_stuck_jobs():
+            db.append_log(row["id"], "[Recovery] Re-queued interrupted job on startup.")
+            await queue_manager.enqueue_task({"type": "job", "job_id": row["id"]})
     asyncio.create_task(worker_loop())
 
 
@@ -111,26 +116,28 @@ async def health():
             r = await client.get(f"{OLLAMA_URL}/api/tags")
             if r.status_code == 200:
                 ollama_ok = True
-                models = [m["name"] for m in r.json().get("models", []) if "embedding" not in m["name"]]
+                models = [m["name"] for m in r.json().get("models", []) if "embed" not in m["name"]]
     except Exception:
         pass
-    comfy_ok = await comfyui_ping()
-    gpu = await comfyui_gpu_stats()
+    comfy_ok, gpu, wan_ok = await asyncio.gather(comfyui_ping(), comfyui_gpu_stats(), wan22_available())
     disk = shutil.disk_usage(str(OUTPUTS_DIR))
+    ollama_host = urlparse(OLLAMA_URL).hostname or "localhost"
     return {
         "status": "ok",
-        "version": "4.0.0",
+        "version": "5.0.0",
         "orchestrator": "google-adk",
         "ollama_ok": ollama_ok,
+        "ollama_host": ollama_host,
         "comfyui_ok": comfy_ok,
+        "wan22_ok": wan_ok,
         "db_ok": db.db_ping(),
-        "redis_ok": _redis_ping(),
+        "redis_ok": queue_manager.redis_ping(),
         "s3_ok": storage.s3_ping(),
         "gpu": gpu,
         "disk_free_gb": round(disk.free / (1024**3), 1),
         "models": models,
         "active_job_id": active_job_id,
-        "queue_size": job_queue.qsize(),
+        "queue_size": queue_manager.queue_length(),
     }
 
 
@@ -139,12 +146,17 @@ async def list_models():
     async with httpx.AsyncClient(timeout=5.0) as client:
         r = await client.get(f"{OLLAMA_URL}/api/tags")
         r.raise_for_status()
-        return {"models": [m["name"] for m in r.json().get("models", []) if "embedding" not in m["name"]]}
+        return {"models": [m["name"] for m in r.json().get("models", []) if "embed" not in m["name"]]}
 
 
 @app.get("/presets")
 async def list_presets():
-    return {"presets": PRESETS, "voices": VOICES}
+    wan_ok = await wan22_available()
+    engines = [
+        {**e, "ready": wan_ok if e["id"] == "wan22" else True}
+        for e in VIDEO_ENGINES
+    ]
+    return {"presets": PRESETS, "voices": VOICES, "engines": engines}
 
 
 @app.get("/jobs")
@@ -160,6 +172,14 @@ async def get_job(job_id: str):
     return job
 
 
+@app.post("/jobs/similar")
+async def check_similar_jobs(req: SimilarRequest):
+    vec = await ollama_embed(req.prompt)
+    if not vec:
+        return {"similar": []}
+    return {"similar": db.find_similar_jobs(vec, limit=3)}
+
+
 @app.post("/jobs")
 async def create_job(req: JobRequest):
     if req.preset not in PRESETS:
@@ -170,6 +190,9 @@ async def create_job(req: JobRequest):
         ch = db.get_character(req.character_id)
         if ch:
             char_text = ch["description"]
+    eng = req.engine or p.get("default_engine") or DEFAULT_VIDEO_ENGINE
+    if eng not in ("wan22", "ltx2b", "none"):
+        eng = DEFAULT_VIDEO_ENGINE
     job = db.create_job(
         {
             "prompt": req.prompt,
@@ -177,6 +200,7 @@ async def create_job(req: JobRequest):
             "character_id": req.character_id,
             "character": char_text,
             "preset": req.preset,
+            "engine": eng,
             "model": req.model or p["default_model"],
             "duration": req.duration or p["duration"],
             "width": req.width or p["width"],
@@ -190,7 +214,7 @@ async def create_job(req: JobRequest):
             "qa_check": req.qa_check,
         }
     )
-    await job_queue.put({"type": "job", "job_id": job["id"]})
+    await queue_manager.enqueue_task({"type": "job", "job_id": job["id"]})
     return job
 
 
@@ -215,9 +239,9 @@ async def retry_beat(job_id: str, beat_index: int, req: BeatRetryRequest):
         raise HTTPException(status_code=404, detail="Job not found")
     if job["preset"] != "comfyui-video":
         raise HTTPException(status_code=400, detail="Single-beat retry is only supported for comfyui-video jobs")
-    db.update_job(job_id, status="queued")
+    queue_manager.set_progress(job_id, 5, f"Queued retry for beat {beat_index + 1}", status="queued")
     db.append_log(job_id, f"Queued retry for beat {beat_index + 1}.")
-    await job_queue.put(
+    await queue_manager.enqueue_task(
         {
             "type": "retry_beat",
             "job_id": job_id,
@@ -227,6 +251,35 @@ async def retry_beat(job_id: str, beat_index: int, req: BeatRetryRequest):
         }
     )
     return {"queued": True, "job_id": job_id, "beat_index": beat_index}
+
+
+@app.post("/backfill-s3")
+async def backfill_s3():
+    """Upload any existing local job MP4s/thumbnails/beats/music into SeaweedFS S3 so 245 can serve 100% directly from S3."""
+    if not storage.s3_enabled():
+        raise HTTPException(status_code=400, detail="S3 not enabled")
+    uploaded = 0
+    for job in db.list_jobs(limit=200):
+        jid = job["id"]
+        mp4 = OUTPUTS_DIR / f"{jid}.mp4"
+        if mp4.exists():
+            storage.upload_file(mp4, f"jobs/{jid}/final.mp4", "video/mp4")
+            db.update_job(jid, s3_video_key=f"jobs/{jid}/final.mp4")
+            uploaded += 1
+        th = OUTPUTS_DIR / f"{jid}_thumb.png"
+        if th.exists():
+            storage.upload_file(th, f"jobs/{jid}/thumbnail.png", "image/png")
+            db.update_job(jid, s3_thumb_key=f"jobs/{jid}/thumbnail.png")
+            uploaded += 1
+        for bp in OUTPUTS_DIR.glob(f"{jid}_beat_*.png"):
+            idx_name = bp.name.split("_beat_", 1)[-1]
+            storage.upload_file(bp, f"jobs/{jid}/beats/beat_{idx_name}", "image/png")
+            uploaded += 1
+    for mp in MUSIC_DIR.glob("*"):
+        if mp.suffix.lower() in (".mp3", ".wav", ".m4a", ".ogg"):
+            storage.upload_file(mp, f"music/{mp.name}", "audio/mpeg")
+            uploaded += 1
+    return {"uploaded_objects": uploaded}
 
 
 @app.get("/characters")

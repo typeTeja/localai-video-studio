@@ -1,12 +1,12 @@
 import json
 import time
 import uuid
-from typing import Dict, List, Optional
+from typing import List, Optional
 
 import psycopg
 from psycopg.rows import dict_row
 
-from .config import DATABASE_URL, LEGACY_STATE_FILE
+from .config import DATABASE_URL, DEFAULT_VIDEO_ENGINE, LEGACY_STATE_FILE
 
 SCHEMA_SQL = """
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     character_id TEXT,
     character TEXT,
     preset TEXT NOT NULL,
+    engine TEXT NOT NULL DEFAULT 'wan22',
     model TEXT NOT NULL,
     duration INTEGER NOT NULL,
     width INTEGER NOT NULL,
@@ -39,13 +40,18 @@ CREATE TABLE IF NOT EXISTS jobs (
     music_track TEXT,
     qa_check BOOLEAN NOT NULL DEFAULT TRUE,
     status TEXT NOT NULL,
+    progress INTEGER NOT NULL DEFAULT 0,
+    stage TEXT,
     output_file TEXT,
     output_url TEXT,
     thumbnail_url TEXT,
+    s3_video_key TEXT,
+    s3_thumb_key TEXT,
     size_bytes BIGINT,
     storyboard_json TEXT,
     logs_json TEXT NOT NULL DEFAULT '[]',
     error TEXT,
+    embedding vector(768),
     created_at DOUBLE PRECISION NOT NULL,
     updated_at DOUBLE PRECISION NOT NULL
 );
@@ -58,6 +64,7 @@ CREATE TABLE IF NOT EXISTS beats (
     caption TEXT,
     image_prompt TEXT,
     motion_prompt TEXT,
+    duration_sec DOUBLE PRECISION,
     image_file TEXT,
     clip_file TEXT,
     qa_pass BOOLEAN,
@@ -65,6 +72,14 @@ CREATE TABLE IF NOT EXISTS beats (
     attempts INTEGER NOT NULL DEFAULT 0,
     UNIQUE(job_id, beat_index)
 );
+
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS engine TEXT NOT NULL DEFAULT 'ltx2b';
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS progress INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS stage TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS s3_video_key TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS s3_thumb_key TEXT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS embedding vector(768);
+ALTER TABLE beats ADD COLUMN IF NOT EXISTS duration_sec DOUBLE PRECISION;
 """
 
 
@@ -78,6 +93,8 @@ def init_db():
     with _conn() as conn:
         with conn.cursor() as cur:
             cur.execute(SCHEMA_SQL)
+            # Mark completed legacy jobs as 100% progress
+            cur.execute("UPDATE jobs SET progress = 100 WHERE status = 'done' AND progress = 0")
     migrate_legacy_json()
 
 
@@ -93,6 +110,7 @@ def db_ping() -> bool:
 
 def _row_to_job(row: dict, beats: Optional[List[dict]] = None) -> dict:
     d = dict(row)
+    d.pop("embedding", None)
     sb = d.pop("storyboard_json", None)
     lg = d.pop("logs_json", None)
     d["storyboard"] = json.loads(sb) if sb else None
@@ -115,15 +133,16 @@ def migrate_legacy_json():
                     cur.execute("SELECT id FROM jobs WHERE id = %s", (jid,))
                     if cur.fetchone():
                         continue
+                    st = j.get("status", "done")
                     cur.execute(
                         """
                         INSERT INTO jobs (
-                            id, prompt, title, character, preset, model, duration, width, height, fps,
-                            voice, voice_name, captions, music, qa_check, status, output_file, output_url,
+                            id, prompt, title, character, preset, engine, model, duration, width, height, fps,
+                            voice, voice_name, captions, music, qa_check, status, progress, output_file, output_url,
                             thumbnail_url, size_bytes, storyboard_json, logs_json, error, created_at, updated_at
                         ) VALUES (
-                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                            %s,%s,%s,%s,%s,%s,%s,%s,
+                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                            %s,%s,%s,%s,%s,%s,%s,%s,%s,
                             %s,%s,%s,%s,%s,%s,%s
                         )
                         """,
@@ -133,6 +152,7 @@ def migrate_legacy_json():
                             j.get("title"),
                             j.get("character"),
                             j.get("preset", "comfyui-video"),
+                            j.get("engine", "ltx2b"),
                             j.get("model", "qwen2.5-coder:7b"),
                             int(j.get("duration", 12)),
                             int(j.get("width", 512)),
@@ -143,7 +163,8 @@ def migrate_legacy_json():
                             bool(j.get("captions", True)),
                             bool(j.get("music", True)),
                             bool(j.get("qa_check", True)),
-                            j.get("status", "done"),
+                            st,
+                            100 if st == "done" else 0,
                             j.get("output_file"),
                             j.get("output_url"),
                             j.get("thumbnail_url"),
@@ -167,11 +188,11 @@ def create_job(data: dict) -> dict:
             cur.execute(
                 """
                 INSERT INTO jobs (
-                    id, prompt, title, character_id, character, preset, model, duration, width, height, fps,
-                    voice, voice_name, captions, music, music_track, qa_check, status, logs_json, created_at, updated_at
+                    id, prompt, title, character_id, character, preset, engine, model, duration, width, height, fps,
+                    voice, voice_name, captions, music, music_track, qa_check, status, progress, stage, logs_json, created_at, updated_at
                 ) VALUES (
-                    %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                    %s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                    %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                    %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
                 )
                 """,
                 (
@@ -181,6 +202,7 @@ def create_job(data: dict) -> dict:
                     data.get("character_id"),
                     data.get("character"),
                     data["preset"],
+                    data.get("engine") or DEFAULT_VIDEO_ENGINE,
                     data["model"],
                     int(data["duration"]),
                     int(data["width"]),
@@ -193,6 +215,8 @@ def create_job(data: dict) -> dict:
                     data.get("music_track"),
                     bool(data.get("qa_check", True)),
                     "queued",
+                    0,
+                    "Queued",
                     json.dumps([f"[{time.strftime('%H:%M:%S')}] Job queued."]),
                     now,
                     now,
@@ -226,6 +250,13 @@ def list_jobs(limit: int = 50) -> List[dict]:
             return out
 
 
+def list_stuck_jobs() -> List[dict]:
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id FROM jobs WHERE status IN ('queued', 'generating', 'rendering') ORDER BY created_at ASC")
+            return [dict(r) for r in cur.fetchall()]
+
+
 def update_job(job_id: str, **fields):
     if not fields:
         return
@@ -233,12 +264,49 @@ def update_job(job_id: str, **fields):
         fields["storyboard_json"] = json.dumps(fields.pop("storyboard"))
     if "logs" in fields:
         fields["logs_json"] = json.dumps(fields.pop("logs"))
+    if "embedding" in fields:
+        vec = fields.pop("embedding")
+        if isinstance(vec, list) and len(vec) == 768:
+            fields["embedding"] = "[" + ",".join(f"{float(x):.6f}" for x in vec) + "]"
     fields["updated_at"] = time.time()
     cols = ", ".join(f"{k} = %s" for k in fields.keys())
     vals = list(fields.values()) + [job_id]
     with _conn() as conn:
         with conn.cursor() as cur:
             cur.execute(f"UPDATE jobs SET {cols} WHERE id = %s", vals)
+
+
+def find_similar_jobs(vec: List[float], exclude_id: Optional[str] = None, limit: int = 3) -> List[dict]:
+    if len(vec) != 768:
+        return []
+    vec_lit = "[" + ",".join(f"{float(x):.6f}" for x in vec) + "]"
+    with _conn() as conn:
+        with conn.cursor() as cur:
+            if exclude_id:
+                cur.execute(
+                    """
+                    SELECT id, title, prompt, preset, status, output_url, thumbnail_url,
+                           1 - (embedding <=> %s::vector) AS similarity
+                    FROM jobs
+                    WHERE embedding IS NOT NULL AND id != %s
+                    ORDER BY embedding <=> %s::vector ASC
+                    LIMIT %s
+                    """,
+                    (vec_lit, exclude_id, vec_lit, limit),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT id, title, prompt, preset, status, output_url, thumbnail_url,
+                           1 - (embedding <=> %s::vector) AS similarity
+                    FROM jobs
+                    WHERE embedding IS NOT NULL
+                    ORDER BY embedding <=> %s::vector ASC
+                    LIMIT %s
+                    """,
+                    (vec_lit, vec_lit, limit),
+                )
+            return [dict(r) for r in cur.fetchall()]
 
 
 def append_log(job_id: str, message: str):

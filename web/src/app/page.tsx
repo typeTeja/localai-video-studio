@@ -5,6 +5,7 @@ import { Switch } from "@base-ui/react/switch";
 import {
   ArrowRight,
   Clapperboard,
+  Cpu,
   Image as ImageIcon,
   Layers,
   Mic,
@@ -16,18 +17,19 @@ import {
 import { ProjectCard } from "@/components/ProjectCard";
 import { RightRail } from "@/components/RightRail";
 import { StarterTemplates, type TemplateItem } from "@/components/StarterTemplates";
-import type { Character, HealthInfo, Job, MusicTrack, PresetInfo, VoiceInfo } from "@/lib/types";
+import type { Character, EngineInfo, HealthInfo, Job, MusicTrack, PresetInfo, VoiceInfo } from "@/lib/types";
 
 const SIZES = [
-  { value: "512x768", label: "9:16", full: "9:16 Vertical (512×768 · Fast)" },
+  { value: "1080x1920", label: "9:16 FHD", full: "9:16 Full HD Shorts (1080×1920)" },
   { value: "720x1280", label: "9:16 HD", full: "9:16 HD Vertical (720×1280)" },
-  { value: "768x512", label: "16:9", full: "16:9 Landscape (768×512 · Fast)" },
+  { value: "512x768", label: "9:16 Fast", full: "9:16 Draft Vertical (512×768)" },
+  { value: "1920x1080", label: "16:9 FHD", full: "16:9 Full HD Landscape (1920×1080)" },
   { value: "1280x720", label: "16:9 HD", full: "16:9 HD Landscape (1280×720)" },
-  { value: "768x768", label: "1:1", full: "1:1 Square (768×768)" },
+  { value: "1080x1080", label: "1:1", full: "1:1 Square (1080×1080)" },
 ];
 
 const QUICK_MODES = [
-  { key: "comfyui-video", title: "Image to video", sub: "Flux.2 + LTX-Video motion", icon: Clapperboard },
+  { key: "comfyui-video", title: "Image to video", sub: "Flux.2 + Wan 2.2 / LTX", icon: Clapperboard },
   { key: "comfyui-story", title: "Animated story", sub: "Fast Flux.2 keyframes", icon: ImageIcon },
   { key: "zach-d-films", title: "3D explainer", sub: "Custom Three.js scene", icon: Wand2 },
   { key: "hyperframes", title: "Motion graphics", sub: "HTML/SVG kinetic cards", icon: Layers },
@@ -51,6 +53,7 @@ function BaseSwitch({ checked, onChange, label }: { checked: boolean; onChange: 
 export default function StudioPage() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [presets, setPresets] = useState<Record<string, PresetInfo>>({});
+  const [engines, setEngines] = useState<EngineInfo[]>([]);
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [characters, setCharacters] = useState<Character[]>([]);
@@ -60,14 +63,15 @@ export default function StudioPage() {
   const lastSig = useRef("");
 
   const [preset, setPreset] = useState("comfyui-video");
+  const [engine, setEngine] = useState("wan22");
   const [prompt, setPrompt] = useState("");
   const [title, setTitle] = useState("");
   const [characterId, setCharacterId] = useState("");
   const [character, setCharacter] = useState("");
   const [model, setModel] = useState("qwen2.5-coder:7b");
-  const [size, setSize] = useState("512x768");
-  const [duration, setDuration] = useState(12);
-  const [voiceName, setVoiceName] = useState("en-US-AndrewNeural");
+  const [size, setSize] = useState("1080x1920");
+  const [duration, setDuration] = useState(15);
+  const [voiceName, setVoiceName] = useState("en-US-AvaNeural");
   const [musicTrack, setMusicTrack] = useState("");
   const [voice, setVoice] = useState(true);
   const [captions, setCaptions] = useState(true);
@@ -83,7 +87,9 @@ export default function StudioPage() {
       if (!r.ok) return;
       const d = await r.json();
       const list: Job[] = d.jobs || [];
-      const sig = JSON.stringify(list.map((j) => [j.id, j.status, j.logs?.length || 0, j.output_url, j.size_bytes]));
+      const sig = JSON.stringify(
+        list.map((j) => [j.id, j.status, j.progress, j.stage, j.logs?.length || 0, j.output_url, j.size_bytes])
+      );
       if (!force && sig === lastSig.current) return;
       lastSig.current = sig;
       setJobs(list);
@@ -106,9 +112,14 @@ export default function StudioPage() {
         const cData = await cRes.json();
         const mData = await mRes.json();
         setPresets(pData.presets || {});
+        setEngines(pData.engines || []);
         setVoices(pData.voices || []);
         setHealth(hData);
-        setModels(hData.models || []);
+        const availModels = hData.models || [];
+        setModels(availModels);
+        if (availModels.length > 0 && !availModels.includes("qwen2.5-coder:7b")) {
+          setModel(availModels[0]);
+        }
         setCharacters(cData.characters || []);
         setTracks(mData.tracks || []);
       } catch {
@@ -116,7 +127,7 @@ export default function StudioPage() {
       }
       await loadJobs(true);
     })();
-    const id = setInterval(() => loadJobs(false), 5000);
+    const id = setInterval(() => loadJobs(false), 4000);
     return () => clearInterval(id);
   }, []);
 
@@ -140,7 +151,7 @@ export default function StudioPage() {
     e.preventDefault();
     if (!prompt.trim()) return;
     setSubmitting(true);
-    setMsg("Queueing video job…");
+    setMsg("Queueing video job on 3-server cluster…");
     try {
       const [w, h] = size.split("x").map(Number);
       const r = await fetch("/api/jobs", {
@@ -150,10 +161,11 @@ export default function StudioPage() {
           prompt: prompt.trim(),
           title: title.trim() || null,
           preset,
+          engine: preset === "comfyui-video" ? engine : "none",
           model,
-          duration: Number(duration) || 12,
-          width: w || 512,
-          height: h || 768,
+          duration: Number(duration) || 15,
+          width: w || 1080,
+          height: h || 1920,
           voice,
           voice_name: voiceName,
           captions,
@@ -166,7 +178,7 @@ export default function StudioPage() {
       });
       if (!r.ok) throw new Error(await r.text());
       const created = await r.json();
-      setMsg(`Queued job ${created.id} — check Render queue on the right.`);
+      setMsg(`Queued job ${created.id} — watch live 0–100% progress in Render queue.`);
       setPrompt("");
       setTitle("");
       await loadJobs(true);
@@ -185,7 +197,7 @@ export default function StudioPage() {
         <section id="composer" className="hero-glow overflow-hidden rounded-3xl border border-white/[0.08] p-5 sm:p-7">
           <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-orange-500/25 bg-black/40 px-3 py-1 text-[11px] font-semibold text-orange-200">
             <span className="h-1.5 w-1.5 rounded-full bg-orange-400" />
-            Powered by Google ADK · Ollama · ComfyUI
+            3-Server Distributed Studio · Google ADK · Wan 2.2 · SeaweedFS S3
           </div>
           <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
             What will you<br />create today?
@@ -235,10 +247,33 @@ export default function StudioPage() {
                   ))}
                 </select>
 
+                {preset === "comfyui-video" && (
+                  <div className="inline-flex items-center gap-1 rounded-full border border-orange-500/35 bg-orange-500/10 px-2.5 py-1 text-orange-200">
+                    <Cpu className="h-3.5 w-3.5 text-orange-400" />
+                    <select
+                      value={engine}
+                      onChange={(e) => setEngine(e.target.value)}
+                      className="bg-transparent font-semibold text-orange-200 outline-none"
+                    >
+                      {(engines.length > 0
+                        ? engines
+                        : [
+                            { id: "wan22", label: "Wan 2.2 TI2V-5B (High Quality)" },
+                            { id: "ltx2b", label: "LTX-Video 2B (Fast Draft)" },
+                          ]
+                      ).map((eng) => (
+                        <option key={eng.id} value={eng.id} className="bg-stone-900">
+                          {eng.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <select
                   value={preset}
                   onChange={(e) => setPreset(e.target.value)}
-                  className="rounded-full border border-orange-500/30 bg-orange-500/10 px-3 py-1.5 font-semibold text-orange-200 outline-none"
+                  className="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1.5 font-medium text-stone-200 outline-none"
                 >
                   {Object.entries(presets).map(([k, v]) => (
                     <option key={k} value={k} className="bg-stone-900">{v.name}</option>
@@ -296,7 +331,7 @@ export default function StudioPage() {
                     </div>
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="mb-1 block font-semibold text-stone-400">LLM Model</label>
+                        <label className="mb-1 block font-semibold text-stone-400">244 Brain Model</label>
                         <select value={model} onChange={(e) => setModel(e.target.value)} className="w-full rounded-xl border border-white/10 bg-stone-950 px-2.5 py-2 text-stone-200">
                           {models.map((m) => (
                             <option key={m} value={m}>{m}</option>
@@ -321,7 +356,7 @@ export default function StudioPage() {
                   <BaseSwitch checked={voice} onChange={setVoice} label="Voiceover" />
                   <BaseSwitch checked={captions} onChange={setCaptions} label="Captions" />
                   <BaseSwitch checked={music} onChange={setMusic} label="Music" />
-                  <BaseSwitch checked={qaCheck} onChange={setQaCheck} label="Vision QA" />
+                  <BaseSwitch checked={qaCheck} onChange={setQaCheck} label="244 Vision QA" />
                 </div>
 
                 <div>
@@ -355,7 +390,7 @@ export default function StudioPage() {
                       : "border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06]"
                   }`}
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${active ? "bg-orange-500 text-black" : "bg-white/[0.06] text-stone-300"}`}>
                       <Icon className="h-4 w-4" />
                     </div>

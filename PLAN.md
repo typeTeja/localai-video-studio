@@ -1,215 +1,196 @@
-# LocalAI Video Studio — Full Upgrade Plan (v4.0)
+# 3-Server Production Video Studio Plan (v5.0)
 
 ## Goal Description
 
-Upgrade `localai-video-studio` (currently **2,007 lines** across 8 files, with a monolithic 1,263-line [main.py](worker/main.py), `jobs_state.json`, and a single-file HTML frontend) into a clean, full-stack **Next.js + FastAPI** agentic kids YouTube Shorts studio optimized for your actual two-server hardware:
+Design and deploy a **zero-bottleneck, 3-server distributed agentic video production pipeline** for your Kids YouTube Shorts studio — assigning each physical/virtual machine a **single dedicated workload** so GPUs never fight for VRAM, video playback never depends on the render worker, and jobs run in parallel stages.
 
-- **`<WEB_SERVER_IP>` (`agentos` — Next.js Frontend & Gateway):** Intel i7-8700, 7.6 GB RAM, no GPU, Coolify + Cloudflared (`https://videos.example.com/`). Uses Next.js `output: "standalone"` (~80–120 MB RAM) with Basic Auth/Middleware proxy to `246:8900`.
-- **`<WORKER_SERVER_IP>` (`localai` — FastAPI + LangGraph + GPU Worker):** Intel i7-12700 (20 threads), 15 GB RAM, **RTX 3050 (8 GB VRAM)**, 355+ GB free disk, Ollama (`qwen2.5-coder:7b`, `qwen3:8b`, `gemma4:e4b`), ComfyUI (`Flux.2 Klein 4B` + `LTX-Video 2B v0.9.5` + optional `Wan 2.1 1.3B`), FFmpeg `h264_nvenc`, `edge-tts`.
+### Verified Live Hardware & Discovery Across Your 3 Servers
 
-### Current Baseline
-| File | Lines | Current Role |
-|---|---|---|
-| [worker/main.py](worker/main.py) | 1,263 | Monolithic FastAPI server, Ollama client, ComfyUI client, HTML templates, TTS/ASS, FFmpeg muxer, queue |
-| [worker/render.mjs](worker/render.mjs) | 141 | Local HTTP + Playwright + Chromium + `h264_nvenc` encoder |
-| [web/app.py](web/app.py) | 105 | Basic Auth + reverse proxy to `246:8900` |
-| [web/static/index.html](web/static/index.html) | 446 | Single-page UI (presets, size, voice, captions, music, Character Bible, Vision QA toggle) |
+| Server | Hardware | Current Live Software | New v5.0 Dedicated Role |
+|---|---|---|---|
+| **Server 1: `<CONTROL_SERVER_IP>`** (`agentos`) | i7-8700 (12t) · 7.6 GB RAM · **173 GB free SSD** · No GPU | Coolify, Cloudflared, **Next.js 16.5.3** (`videos.dotnetwork.in`), **PostgreSQL 18 (`pgvector`)**, **Redis 7.2**, **SeaweedFS S3** (`video-studio` bucket) | **Control, Queue & Media Origin Plane:** Web UI, Auth, Durable Redis Queue + live progress, Postgres/pgvector DB, and direct S3 video/thumbnail streaming |
+| **Server 2: `<BRAIN_SERVER_IP>`** (`ai-server` VM on Proxmox 9.3 `247`) | **i7-13700 (16 cores)** · 11.2 GB RAM · **47 GB free** (+248 GB expandable) · **GTX 1660 SUPER (6 GB, driver `595.112.07`)** | **Ollama already running on `:11434`!** (`qwen2.5:7b`, `gemma4:e2b`, `gemma4:latest`, `nomic-embed-text`, `llama3.2`) + Open WebUI | **Dedicated AI Brain & QA Node:** All LLM storyboards, codegen, `gemma4:e2b` Vision QA Critic (runs **in parallel** while `246` animates!), and `pgvector` story embeddings |
+| **Server 3: `<RENDER_SERVER_IP>`** (`localai`) | i7-12700 (20t) · 15 GB RAM · **354.7 GB free NVMe** · **RTX 3050 (8 GB)** | FastAPI + **Google ADK 2.17**, ComfyUI (`Flux.2 Klein 4B`, `LTX-Video 2B`), Playwright, `edge-tts`, FFmpeg `h264_nvenc` | **Dedicated Video Diffusion & Render Node:** 100% of 8 GB VRAM reserved for ComfyUI (**`Wan 2.2 TI2V-5B` FP8** + `LTX-Video 2B` + `Flux.2`) + `1080×1920` NVENC mastering |
 
-### Target Repo Layout
-```text
-localai-video-studio/
-├── web/   # Next.js 16.5+ App Router (Coolify on 245, port 8910)
-└── api/   # FastAPI + LangGraph + SQLite GPU Worker (246, port 8900)
-```
+---
 
-### Target Architecture
+## Architecture & Parallel Execution Flow
 
 ```mermaid
-flowchart LR
-  U["Browser / Phone (HTTPS)"] --> CF["Cloudflare Tunnel"]
-  CF --> NX["245: Next.js 16.5+ (web/, standalone)"]
-  NX -->|"Route Handlers /api/* & /outputs/*"| API["246: FastAPI Backend (api/, :8900)"]
-  API --> DB["SQLite (jobs, beats, characters)"]
-  API --> Q["FIFO Job Queue (1 GPU job at a time)"]
-  Q --> G["LangGraph Pipeline"]
-  G --> D["1. Director Agent (qwen3:8b / qwen2.5-coder:7b)"]
-  D --> P["2. Visual Prompt Agent (Character Bible Lock)"]
-  P --> R["3. Render Agent (ComfyUI: Flux.2 -> Wan 2.1 / LTX-Video)"]
-  R --> QA["4. Vision QA Critic (gemma4:e4b)"]
-  QA -->|"FAIL (bad beat only)"| R
-  QA -->|"PASS"| E["5. Editor Agent (edge-tts + ASS + Music + NVENC)"]
-  E --> OUT["outputs/ MP4 + thumbnail.png + yt_meta.json"]
+flowchart TB
+  subgraph U["Creator (Anywhere)"]
+    B["Browser / Phone (https://videos.example.com)"]
+  end
+
+  subgraph S1["Server 1: <CONTROL_SERVER_IP> (Control & Storage Plane)"]
+    NX["Next.js 16.5.3 + Base UI (Coolify :8910)"]
+    PG[("PostgreSQL 18 + pgvector (:5432)")]
+    RD[("Redis 7.2 Queue + Live Progress (:6379)")]
+    S3[("SeaweedFS S3 Bucket: video-studio")]
+  end
+
+  subgraph S2["Server 2: <BRAIN_SERVER_IP> on Proxmox 247 (GTX 1660 SUPER 6GB — AI Brain)"]
+    OL["Ollama (:11434)\nqwen2.5-coder:7b · qwen3:8b\ngemma4:e2b (Vision QA)\nnomic-embed-text (768d)"]
+  end
+
+  subgraph S3N["Server 3: <RENDER_SERVER_IP> (RTX 3050 8GB — Dedicated Video GPU + ADK Coordinator)"]
+    API["FastAPI + Google ADK 2.17 (:8900)"]
+    CF["ComfyUI (:8188)\nFlux.2 Klein 4B\nWan 2.2 TI2V-5B (Quality)\nLTX-Video 2B (Fast Draft)"]
+    FF["edge-tts + ASS Captions + FFmpeg h264_nvenc"]
+  end
+
+  B --> NX
+  NX -->|"Stream MP4 / PNG directly (<1ms)"| S3
+  NX -->|"/api/* control calls"| API
+  API <-->|"Jobs, Beats, Characters, Vectors"| PG
+  API <-->|"Durable Queue & % Progress"| RD
+  API <-->|"LAN HTTP: Storyboard, Codegen, Parallel Vision QA"| OL
+  API <-->|"Localhost: 100% Dedicated 8GB VRAM"| CF
+  CF --> FF
+  FF -->|"Upload jobs/<id>/final.mp4, thumbnail.png, beats/*"| S3
 ```
+
+### Why Splitting `244` (Brain) and `246` (Video GPU) Changes Everything
+
+Previously on `246` alone, every single job had to:
+`Load Qwen into VRAM → Unload Qwen → Load Flux.2 → Unload Flux.2 → Load LTX-Video → Unload LTX-Video → Load Gemma Vision QA → Unload Gemma → Reload LTX-Video for retry`.
+
+With the **3-server pipeline**, `244` and `246` run **simultaneously**:
+
+```mermaid
+sequenceDiagram
+  participant S1 as 245 (Next.js + Redis + S3)
+  participant ADK as 246 (Google ADK Coordinator)
+  participant S2 as 244 (GTX 1660S: Ollama Brain + QA)
+  participant GPU as 246 (RTX 3050: ComfyUI + NVENC)
+
+  S1->>ADK: Enqueue Job (Redis LPUSH)
+  ADK->>S2: 1. DirectorAgent (Storyboard + YouTube Meta + 768d Embedding)
+  par Parallel Audio & Keyframes
+    ADK->>ADK: 2a. edge-tts Voiceover + Exact Beat/Word Durations
+  and
+    ADK->>GPU: 2b. Flux.2 Klein 4B Keyframes (Beat 1..N)
+  end
+  loop Pipelined Animation + Vision QA
+    ADK->>GPU: 3a. Animate Clip i (Wan 2.2 TI2V-5B or LTX-Video 2B)
+    ADK->>S2: 3b. Vision QA Clip i-1 on 244 (while 246 animates Clip i!)
+  end
+  opt Any Clip Failed QA
+    ADK->>GPU: 3c. Re-animate ONLY failed clip(s) (tighter motion / new seed)
+  end
+  ADK->>GPU: 4. EditorAgent (0.25s xfade + 1080x1920 upscale + ASS captions + Music + NVENC)
+  ADK->>S1: 5. Upload to SeaweedFS S3 (jobs/<id>/*) + Delete temp files on 246
+```
+
+---
+
+## Key Quality & Architecture Upgrades
+
+### 1. Audio-Driven Timing (Fixes Voice/Video Mismatch!)
+Right now, video duration is fixed first (e.g. `15s`) and voiceover is generated last — so speech can finish at `10s` (leaving 5s of silence) or get cut off at `15s`.
+- **v5.0 Fix:** Run **`edge-tts` per beat immediately after `DirectorAgent`** (takes ~2s, 0 VRAM). Measure each beat's exact spoken duration $d_i$, then request the exact matching frame count ($\text{frames}_i = \text{snap}(d_i \times 24)$) from ComfyUI! Every scene cut lands right on the spoken sentence boundary.
+
+### 2. Dual Video Engines from [tools.md](tools.md) (`Wan 2.2 TI2V-5B` + `LTX-Video 2B`)
+ComfyUI on `246` already has the native **`Wan22ImageToVideoLatent`** node built in!
+- **`wan22` (Production Quality — Default for Final Uploads):** Download quantized **Wan 2.2 `TI2V-5B` FP8** + `Wan2.2_VAE` + `umt5_xxl_fp8` onto `246` (`354 GB` free). Uses ComfyUI automatic CPU/RAM block offloading to fit 8 GB VRAM while delivering dramatically better character anatomy and motion stability than LTX-Video 0.9.5.
+- **`ltx2b` (Fast Draft):** Existing `ltx-video-2b-v0.9.5` (~25–30s/clip) for rapid prompt/story testing.
+- **1080×1920 Mastering:** Generate I2V at safe 8 GB VRAM resolution (`512×768` or `480×832`), stitch with smooth `0.25s` FFmpeg `xfade` transitions, sharpen/upscale to crisp **`1080×1920`** (`flags=lanczos+unsharp`), and burn ASS captions at full 1080p clarity.
+
+### 3. Direct S3 Streaming on `245` (Zero Worker Dependency for Playback)
+- Update Next.js `web/src/app/outputs/[...file]/route.ts` on `245` to stream MP4s, thumbnails, beat images, and music **directly from SeaweedFS S3 (`http://s3.example.com` / local internal container)** with HTTP `Range` (`206 Partial Content`) support, falling back to `246:8900` only if an old pre-S3 file isn't in S3 yet.
+- Backfill your existing 8 videos into SeaweedFS `video-studio` so 100% of your library lives in S3.
+
+### 4. Durable Redis Queue + Real-Time Step Progress %
+- Use your Coolify **Redis (`245:6379`)** for:
+  - `vs:queue` (durable FIFO job list — survives `246` restarts; crashed `rendering` jobs auto-recover on boot).
+  - `vs:progress:<job_id>` (live JSON: `stage`, `percent: 0..100`, `current_beat`, `eta_sec`) so the **Right Rail Render Queue** in your Lumora dashboard shows real **0% → 100%** progress instead of a static pulsing bar!
+
+### 5. `pgvector` Story Memory & Duplicate Guard
+- Use `nomic-embed-text` (already on `244`!) + `pgvector` (`245:5432`) to store a `vector(768)` embedding on `jobs` and `characters`.
+- Enables **"Similar Past Episodes"** warning in the UI (so your YouTube channel never accidentally repeats the same kids story) and semantic search across your library.
+
+---
+
+## Proposed File Changes
+
+### Phase 1 — Offload AI Brain to `<BRAIN_SERVER_IP>`
+- Pull `qwen2.5-coder:7b` (and optional `qwen3:8b`) onto `<BRAIN_SERVER_IP>:11434`; verify `gemma4:e2b` vision QA and `nomic-embed-text` embeddings over LAN from `246`.
+- Update `api/config.py` & `/etc/systemd/system/video-studio-worker.service` on `246`:
+  - `OLLAMA_URL=http://<BRAIN_SERVER_IP>:11434` (with automatic fallback to `http://127.0.0.1:11434` on `246` if `244` is ever down!).
+  - `QA_MODEL=gemma4:e2b` (fast 6 GB VRAM fit on GTX 1660 SUPER).
+  - `EMBED_MODEL=nomic-embed-text:latest`.
+- Remove unnecessary Ollama VRAM unload pauses between ComfyUI steps when `OLLAMA_URL` points to `244`.
+
+---
+
+### Phase 2 — Durable Redis Queue, Live `%` Progress & `pgvector` Memory (`api/`)
+
+#### [MODIFY] [config.py](api/config.py)
+Add `OLLAMA_FALLBACK_URL`, `EMBED_MODEL`, `DEFAULT_VIDEO_ENGINE` (`"wan22"` or `"ltx2b"`), and `RETENTION_HOURS`.
+
+#### [MODIFY] [db.py](api/db.py)
+- Add `engine TEXT DEFAULT 'ltx2b'`, `progress INTEGER DEFAULT 0`, `stage TEXT`, `s3_video_key TEXT`, `s3_thumb_key TEXT`, and `embedding vector(768)` columns (`ALTER TABLE ... ADD COLUMN IF NOT EXISTS`).
+- Add `find_similar_jobs(embedding, limit=3)` using pgvector cosine distance (`<=>`).
+
+#### [NEW] `api/queue_manager.py`
+- Durable Redis queue (`LPUSH` / `BRPOP` via `redis.asyncio`) + live progress hash writer (`set_progress(job_id, percent, stage)`) with automatic in-memory fallback if Redis is temporarily unreachable.
+
+---
+
+### Phase 3 — Audio-First Pipeline, Parallel QA & Wan 2.2 Engine (`api/agents/`)
+
+#### [MODIFY] [comfyui.py](api/agents/comfyui.py)
+- Download quantized **Wan 2.2 `TI2V-5B` FP8** + `Wan2.2_VAE.safetensors` onto `246` (`~/ComfyUI/models/`).
+- Add `animate_image_wan22(...)` using native `Wan22ImageToVideoLatent` (`start_image` = Flux.2 keyframe).
+- Route `animate_clip(engine="wan22" | "ltx2b", ...)`.
+
+#### [MODIFY] [media.py](api/agents/media.py)
+- Add `synthesize_beats_audio(beats, voice_name)` **before** video rendering so each beat gets an exact target duration & word timestamps.
+- Upgrade `concat_clips_sync` to support smooth `0.25s` `xfade` transitions and crisp **`1080×1920`** (or `1920×1080`) Lanczos + mild unsharp mastering before burning 1080p ASS captions.
+
+#### [MODIFY] [pipeline.py](api/agents/pipeline.py)
+- Reorder Google ADK `SequentialAgent`:
+  1. `DirectorAgent` (on `244` Ollama + `pgvector` embedding) — `10%`
+  2. `VoiceAndTimingAgent` (per-beat `edge-tts` + exact beat frame budgets) — `20%`
+  3. `KeyframeAgent` (`246` Flux.2 Klein 4B) — `40%`
+  4. `PipelinedAnimateQAAgent` (`246` animates Clip $i$ while `244` runs `gemma4:e2b` Vision QA on Clip $i-1$, then retries failed clips) — `85%`
+  5. `EditorAndArchiveAgent` (`xfade` + 1080p upscale + ASS captions + Music + SeaweedFS S3 upload + temp cleanup) — `100%`
+
+---
+
+### Phase 4 — Direct S3 Media Origin & Studio UI Polish (`web/`)
+
+#### [MODIFY] [route.ts](web/src/app/outputs/%5B...file%5D/route.ts)
+- Fetch media directly from SeaweedFS S3 (`S3_INTERNAL_URL` on `245`) with `Range` pass-through (`206 Partial Content`), falling back to `WORKER_URL/outputs/...` for legacy files.
+- Run a one-time backfill script to upload existing 8 MP4s/thumbnails on `246` into `s3://video-studio/jobs/<id>/`.
+
+#### [MODIFY] [page.tsx](web/src/app/page.tsx) & [RightRail.tsx](web/src/components/RightRail.tsx) & [StudioShell.tsx](web/src/components/StudioShell.tsx)
+- Add **Video Engine selector pill** in the hero composer: **`Wan 2.2 (5B Quality)`** vs **`LTX-Video (2B Fast)`**.
+- Bind the Right Rail **Render queue** progress bar & percentage (`0%–100%` + live stage label) to `job.progress` and `job.stage`.
+- Show **3-Server Cluster Health** indicator in sidebar/header (`245 S3/DB` · `244 Brain GPU` · `246 Render GPU`).
 
 ---
 
 ## User Review Required
 
 > [!IMPORTANT]
-> **VRAM & Runtime Budget (RTX 3050 · 8 GB):**
-> Adding **Wan 2.1 (1.3B)** gives noticeably better motion and anatomy stability than LTX-Video 2B v0.9.5, while **LTX-Video 2B** remains the faster draft engine. Expect ~4–8 minutes for a 15s Wan 2.1 clip vs ~3–5 minutes for LTX-Video 2B. Both can coexist as selectable engines in the UI.
-
-> [!WARNING]
-> **GitHub Repository Visibility:**
-> Commit `673ce47` in `<OWNER>/localai-video-studio` history still contains your old LAN IPs/username even though `main` was scrubbed. If you want full privacy, make the GitHub repo **Private** and re-link Coolify to `<GITHUB_APP_NAME>` or `<ALT_GITHUB_APP>`.
-
-> [!NOTE]
-> **No Hardware Upgrade Required:**
-> Every component in this plan runs 100% locally on your existing `245` + `246` servers with zero paid APIs. `edge-tts` is the only lightweight internet call (and falls back gracefully to silent video if offline).
-
----
-
-## Open Questions
-
-> [!IMPORTANT]
-> Please confirm these decisions before I execute the plan:
-> 1. **Video engine choice:** Should I install **Wan 2.1 (1.3B)** alongside LTX-Video 2B (approx. ~3–6 GB disk) so you can compare both in the dropdown?
-> 2. **Background music source:** Do you want me to bundle/generate **3 clean procedural kids tracks** (happy marimba/chime, lullaby, adventure) or will you upload your own royalty-free `.mp3` files through the new UI Music Manager?
-> 3. **Coolify management of `246`:** Do you want `<WORKER_SERVER_IP>` left on `systemd` (simple, already working, direct GPU access) or migrated into Coolify as a second server?
-> 4. **GitHub repo privacy:** Keep `localai-video-studio` public or switch it to Private?
-
----
-
-## Proposed Changes
-
-### Phase 1 — Modular FastAPI Backend & SQLite Persistence (`api/`)
-
-Rename/migrate the 1,263-line [worker/main.py](worker/main.py) into a clean **`api/`** package and replace `jobs_state.json` with SQLite (`~/video-studio/studio.db`). (On `246`, update `video-studio-worker.service` `ExecStart` to `uvicorn api.main:app`.)
-
-#### [NEW] `api/config.py`
-Centralize env vars (`OLLAMA_URL`, `COMFYUI_URL`, `DEFAULT_MODEL`, `QA_MODEL`, `DEFAULT_VOICE`), directory paths, and preset definitions.
-
-#### [NEW] `api/db.py`
-SQLite schema via Python built-in `sqlite3` (zero new heavy deps):
-- `jobs`: `id`, `prompt`, `title`, `character_id`, `character_text`, `preset`, `engine`, `model`, `duration`, `width`, `height`, `fps`, `voice`, `voice_name`, `captions`, `music`, `music_track`, `qa_check`, `status`, `output_file`, `thumbnail_file`, `size_bytes`, `storyboard_json`, `youtube_json`, `logs_json`, `error`, `created_at`, `updated_at`.
-- `beats`: `id`, `job_id`, `beat_index`, `heading`, `caption`, `image_prompt`, `motion_prompt`, `image_path`, `clip_path`, `qa_pass`, `qa_reason`, `attempts`.
-- `characters`: `id`, `name`, `description`, `style_hint`, `sample_thumb`, `created_at` (reusable Character Library!).
-- Automatic one-time migration from existing `jobs_state.json`.
-
-#### [NEW] `api/agents/`
-- `director.py` — Ollama storyboard + YouTube title/description/tags generation.
-- `comfyui.py` — Flux.2 Klein 4B keyframe generator, LTX-Video 2B I2V runner, and (Phase 2) **Wan 2.1 1.3B** I2V runner + VRAM `/free` helper.
-- `qa_critic.py` — `gemma4:e4b` vision frame critic (extracts mid + end frames, scores anatomy/presence/blur, returns `{pass, score, reason}`).
-- `media.py` — `edge-tts` WordBoundary synthesis, ASS word-synced caption builder, clip concat, music mixing, NVENC encoding.
-- `codegen.py` — custom Three.js (`zach-d-films`) and HTML/SVG (`hyperframes`) generators with 3-try auto-fix loop.
-- `graph.py` — **LangGraph** state graph orchestrating all stages + per-beat retry edges.
-
-#### [NEW] `api/main.py` & `api/render.mjs`
-Shrink FastAPI entry point to ~180 lines of clean routes (moving `worker/render.mjs` → `api/render.mjs` and retiring `worker/`):
-- Existing endpoints preserved (`/health`, `/models`, `/presets`, `/jobs`, `/jobs/{id}`, `DELETE /jobs/{id}`, `/outputs/{filename}`)
-- New endpoints:
-  - `GET/POST/DELETE /characters` — reusable mascot/character bible CRUD
-  - `POST /jobs/{id}/beats/{idx}/retry` — **regenerate a single bad beat** (optionally editing its `image_prompt` or `motion_prompt`) and re-stitch the final MP4 in ~5s without re-rendering the whole video!
-  - `GET/POST/DELETE /music` — list/upload/remove custom `.mp3`/`.wav`/`.m4a` tracks in `~/video-studio/music/`
-  - `POST /cleanup` — purge temporary `frames_*` / old job artifacts older than N days
-
-#### [DELETE] `worker/` (moved into `api/`)
-
----
-
-### Phase 2 — Video Model Quality Upgrade (ComfyUI on `246`)
-
-#### Download & Wire **Wan 2.1 (1.3B)** I2V (alongside LTX-Video 2B)
-- Add `wan2.1` quantized model file(s) to `~/ComfyUI/models/` using existing ComfyUI native `Wan` nodes (CPU offloading enabled automatically for 8 GB VRAM).
-- Expose `engine: "wan21" | "ltx2b"` on the `comfyui-video` preset so you can choose:
-  - **LTX-Video 2B** — fast draft (~30s/clip, `strength=0.72`)
-  - **Wan 2.1 (1.3B)** — higher motion/anatomy fidelity (slower, best for final YouTube uploads)
-- Add optional **keyframe-anchored crossfade** between beats (`0.25s` FFmpeg `xfade`) so scene cuts feel smooth and Pixar-like instead of hard jumps.
-
----
-
-### Phase 3 — LangGraph Multi-Agent Orchestration
-
-Install `langgraph` in `~/video-studio/.venv` (pure Python, tiny footprint, 0 MB VRAM).
-
-```python
-# Conceptual node flow in worker/agents/graph.py
-graph.add_node("director", director_node)
-graph.add_node("keyframes", flux_keyframes_node)
-graph.add_node("animate", i2v_animate_node)
-graph.add_node("qa_critic", vision_qa_node)
-graph.add_node("editor", tts_captions_music_mux_node)
-
-graph.set_entry_point("director")
-graph.add_edge("director", "keyframes")
-graph.add_edge("keyframes", "animate")
-graph.add_edge("animate", "qa_critic")
-graph.add_conditional_edges(
-    "qa_critic",
-    route_after_qa,  # retry ONLY failed beats (max 2 retries) -> else "editor"
-    {"retry_beats": "animate", "proceed": "editor"},
-)
-graph.add_edge("editor", END)
-```
-
----
-
-### Phase 4 — Next.js 16.5+ Frontend (`web/` on `245` Coolify)
-
-Replace the single-file FastAPI HTML proxy with a clean **Next.js `16.5.1+` App Router + TypeScript + Tailwind CSS** app (`output: "standalone"` for low RAM usage on `245`), using Next.js 16's **`src/proxy.ts`** instead of legacy `middleware.ts`.
-
-#### [NEW] `web/` Next.js 16.5+ App Structure
-```text
-web/
-├── Dockerfile                 # Multi-stage node:22-alpine standalone build
-├── next.config.ts             # output: "standalone"
-├── package.json               # next (^16.5.1), react, tailwindcss, lucide-react
-├── src/
-│   ├── proxy.ts               # HTTP Basic Auth using STUDIO_USER / STUDIO_PASS (Next.js 16)
-│   ├── lib/
-│   │   ├── api.ts             # Typed API client & types (Job, Beat, Character, Health)
-│   │   └── utils.ts
-│   ├── app/
-│   │   ├── layout.tsx         # App shell, dark theme, nav bar
-│   │   ├── globals.css        # Tailwind CSS theme tokens
-│   │   ├── page.tsx           # Studio: Create Video form + live job feed
-│   │   ├── jobs/[id]/page.tsx # Job detail: Beat grid, QA badges, Edit & Retry single beat, YouTube meta copy
-│   │   ├── characters/page.tsx# Character Library CRUD (save reusable mascots)
-│   │   ├── music/page.tsx     # Music Manager (upload/preview/delete .mp3/.wav tracks)
-│   │   ├── api/[...path]/route.ts  # Reverse proxy to WORKER_URL (supports JSON + multipart uploads)
-│   │   └── outputs/[...file]/route.ts # Streaming MP4/PNG proxy with Accept-Ranges for mobile scrubbing
-│   └── components/
-│       ├── CreateJobForm.tsx  # Preset, Engine (LTX/Wan), Size, Duration, Voice, Character picker, toggles
-│       ├── JobCard.tsx        # Status pill, inline video player, thumbnail download, delete
-│       ├── BeatGrid.tsx       # Beat keyframe preview, QA PASS/FAIL badge, Edit & Retry modal
-│       ├── StatusPill.tsx     # Live 246 GPU VRAM, disk, Ollama & ComfyUI health
-│       └── CopyButton.tsx     # One-click copy for YouTube Title / Description / Tags
-```
-
-#### [DELETE] `web/app.py`, `web/requirements.txt`, `web/static/index.html`
-Replaced by Next.js App Router (`web/Dockerfile` exposes port **`8910`** so existing Coolify + Cloudflare routing for `https://videos.example.com/` keeps working with zero downtime/config changes!).
-
----
-
-### Phase 5 — Production Hardening
-
-- **Disk retention:** auto-delete intermediate `frames_*` folders and prune jobs older than configurable `RETENTION_DAYS` (default 30 days) on `246`.
-- **Health dashboard:** show live GPU VRAM free/total, disk free, ComfyUI status, Ollama status, and active LangGraph node in `/health`.
-- **Security:** ensure no secrets/IPs ever enter git; update `README.md` with the new modular layout and setup script.
+> **Confirm 2 Quick Choices Before Execution:**
+> 1. **Wan 2.2 `TI2V-5B` Download (~6–8 GB on `246`):** Approve downloading quantized `Wan 2.2 TI2V-5B` + `Wan2.2_VAE` onto `246` (`354.7 GB` free) so both **Wan 2.2 (Quality)** and **LTX-Video 2B (Fast)** are selectable in the UI?
+> 2. **Open WebUI on `244` (`:3000`):** Leave `open-webui` running on `<BRAIN_SERVER_IP>:3000` (it uses almost zero VRAM when idle) or stop it so 100% of `244` is dedicated to Video Studio?
 
 ---
 
 ## Verification Plan
 
-### Automated Tests
-1. Unit/syntax check on all new worker modules on `246`:
-   ```bash
-   ~/video-studio/.venv/bin/python -m py_compile worker/*.py worker/agents/*.py
-   ```
-2. API smoke test against `http://<WORKER_SERVER_IP>:8900`:
-   - `GET /health` → `ollama_ok: true`, `comfyui_ok: true`, `db_ok: true`
-   - `POST /characters` → `GET /characters` → `DELETE /characters/{id}`
-   - `POST /jobs` (15s `comfyui-video` with Character Bible + `qa_check: true`) → poll until `done` → verify `output_url`, `thumbnail_url`, `beats[]` QA verdicts, and `ffprobe` duration ≈ `15s`
-   - `POST /jobs/{id}/beats/0/retry` → verify only beat 0 re-renders and final MP4 updates cleanly
-3. Web proxy check via Coolify URL (`https://videos.example.com/`):
-   - Unauthenticated `/` → `401`
-   - Authenticated `/api/health`, `/api/characters`, `/outputs/{id}.mp4` → `200`
+### Automated End-to-End Verification
+1. **3-Server Health Check (`GET /api/health`):**
+   - Confirm `ollama_node: "<BRAIN_SERVER_IP>"`, `ollama_ok: true`, `comfyui_ok: true`, `db_ok: true`, `redis_ok: true`, `s3_ok: true`, and both GPUs (`GTX 1660 SUPER` + `RTX 3050`) reporting free VRAM.
+2. **S3 Backfill & Direct Origin Check:**
+   - Backfill existing jobs to SeaweedFS S3; verify `https://videos.example.com/outputs/<id>.mp4` returns `206 Partial Content` directly from S3.
+3. **Full Distributed Render Test:**
+   - Submit a 15-second Kids Story job using **Character Bible + Voiceover (`Ava`) + Captions + Music**:
+     - Verify `244` runs Storyboard + `gemma4:e2b` Vision QA (`nvidia-smi` active on `244`) while `246` runs Flux.2 + Wan 2.2 / LTX-Video (`nvidia-smi` active on `246`, zero Ollama VRAM loaded on `246`).
+     - Verify audio-driven duration matches narration cleanly with zero cut-off sentences, `1080×1920` output resolution, and automatic archival under `s3://video-studio/jobs/<id>/`.
 
 ### Manual Verification
-1. Open `https://videos.example.com/` on desktop & phone.
-2. Save a mascot in **Character Library**, upload a kids `.mp3` track in **Music Manager**, and generate a 15s **Wan 2.1** vs **LTX-Video 2B** test video.
-3. Confirm:
-   - Character looks consistent across beats.
-   - Vision QA catches and retries any bad clip automatically (visible in beat badges & Logs).
-   - **Retry This Beat** fixes a single shot without regenerating the rest of the video.
-   - Copy **YouTube Title/Description/Tags** + download **Thumbnail PNG** and **MP4**.
+- Log into `https://videos.example.com/`, pick a **Starter Template**, toggle between **LTX-Video (Fast)** and **Wan 2.2 (Quality)**, watch live `0% → 100%` stage progress in the Right Rail, and play/download the finished `1080×1920` Short + Thumbnail PNG.
