@@ -19,6 +19,12 @@ DEFAULT_VOICE = os.environ.get("DEFAULT_TTS_VOICE", "en-US-AndrewNeural")
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 REDIS_URL = os.environ.get("REDIS_URL", "")
 
+S3_ENDPOINT = os.environ.get("S3_ENDPOINT", "").rstrip("/")
+S3_BUCKET = os.environ.get("S3_BUCKET", "video-studio")
+S3_ACCESS_KEY = os.environ.get("S3_ACCESS_KEY", "")
+S3_SECRET_KEY = os.environ.get("S3_SECRET_KEY", "")
+S3_VERIFY_SSL = os.environ.get("S3_VERIFY_SSL", "true").lower() not in ("0", "false", "no")
+
 for d in (JOBS_DIR, OUTPUTS_DIR, API_DIR, MUSIC_DIR):
     d.mkdir(parents=True, exist_ok=True)
 

@@ -12,7 +12,7 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 from pydantic import ConfigDict
 
-from .. import db
+from .. import db, storage
 from ..config import DEFAULT_VOICE, JOBS_DIR, OUTPUTS_DIR, QA_MODEL
 from .codegen import (
     build_comfy_story_html,
@@ -318,6 +318,24 @@ class EditorAgent(BaseAgent):
                 db.append_log(jid, f"Mix warning: {res.stderr[-160:]}")
 
         size_bytes = out_mp4.stat().st_size if out_mp4.exists() else 0
+
+        # Archive outputs to SeaweedFS S3 under clean prefix layout: jobs/<job_id>/...
+        if storage.s3_enabled():
+            try:
+                storage.upload_file(out_mp4, f"jobs/{jid}/final.mp4", "video/mp4")
+                thumb_p = OUTPUTS_DIR / f"{jid}_thumb.png"
+                if thumb_p.exists():
+                    storage.upload_file(thumb_p, f"jobs/{jid}/thumbnail.png", "image/png")
+                for bp in sorted(OUTPUTS_DIR.glob(f"{jid}_beat_*.png")):
+                    idx_name = bp.name.split("_beat_", 1)[-1]
+                    storage.upload_file(bp, f"jobs/{jid}/beats/beat_{idx_name}", "image/png")
+                vo_p = job_dir / "voiceover.mp3"
+                if vo_p.exists():
+                    storage.upload_file(vo_p, f"jobs/{jid}/audio/voiceover.mp3", "audio/mpeg")
+                db.append_log(jid, f"[S3] Archived job assets to s3://video-studio/jobs/{jid}/")
+            except Exception as s3_exc:
+                db.append_log(jid, f"[S3] Upload warning: {str(s3_exc)[:140]}")
+
         db.update_job(jid, status="done", output_file=out_mp4.name, output_url=f"/outputs/{out_mp4.name}", size_bytes=size_bytes)
         db.append_log(jid, f"[ADK EditorAgent] Done! {out_mp4.name} ({size_bytes} bytes)")
         yield _event(self.name, "Pipeline complete")

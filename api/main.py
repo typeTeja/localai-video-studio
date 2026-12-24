@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from . import db
+from . import db, storage
 from .agents.comfyui import comfyui_gpu_stats, comfyui_ping
 from .agents.pipeline import retry_single_beat, run_job_pipeline
 from .config import (
@@ -125,6 +125,7 @@ async def health():
         "comfyui_ok": comfy_ok,
         "db_ok": db.db_ping(),
         "redis_ok": _redis_ping(),
+        "s3_ok": storage.s3_ping(),
         "gpu": gpu,
         "disk_free_gb": round(disk.free / (1024**3), 1),
         "models": models,
@@ -203,6 +204,7 @@ async def delete_job(job_id: str):
     for p in OUTPUTS_DIR.glob(f"{job_id}*"):
         p.unlink(missing_ok=True)
     shutil.rmtree(JOBS_DIR / job_id, ignore_errors=True)
+    storage.delete_prefix(f"jobs/{job_id}/")
     return {"deleted": job_id}
 
 
@@ -263,6 +265,11 @@ async def upload_music(file: UploadFile = File(...)):
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (max 25 MB)")
     dest.write_bytes(data)
+    if storage.s3_enabled():
+        try:
+            storage.upload_file(dest, f"music/{safe}", "audio/mpeg")
+        except Exception:
+            pass
     return {"name": safe, "size_bytes": len(data)}
 
 
@@ -273,6 +280,7 @@ async def delete_music(filename: str):
     if not p.exists():
         raise HTTPException(status_code=404, detail="Track not found")
     p.unlink()
+    storage.delete_key(f"music/{safe}")
     return {"deleted": safe}
 
 
