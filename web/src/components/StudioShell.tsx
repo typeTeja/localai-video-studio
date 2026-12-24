@@ -7,6 +7,7 @@ import {
   Clapperboard,
   Film,
   FolderKanban,
+  HelpCircle,
   Home,
   LayoutGrid,
   LogOut,
@@ -173,6 +174,17 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
           </p>
         </div>
 
+        <Link
+          href="/help"
+          onClick={() => setDrawerOpen(false)}
+          className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] font-medium transition ${
+            pathname.startsWith("/help") ? "bg-white/[0.08] text-white" : "text-stone-400 hover:bg-white/[0.04] hover:text-stone-100"
+          }`}
+        >
+          <HelpCircle className={`h-4 w-4 ${pathname.startsWith("/help") ? "text-orange-400" : ""}`} />
+          Help &amp; guide
+        </Link>
+
         <button
           type="button"
           onClick={onLogout}
@@ -198,6 +210,8 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       ? "Library / Templates"
       : pathname.startsWith("/queue")
       ? "Create / Render queue"
+      : pathname.startsWith("/help")
+      ? "Help / Guide"
       : pathname.startsWith("/jobs/")
       ? "Projects / Job Detail"
       : "Studio";

@@ -1,24 +1,28 @@
-# LocalAI Video Studio
+# EmberFrame — AI Video Studio
 
-Two-part local LLM video generation studio:
+Self-hosted AI video studio for Shorts and explainers. Describe a video; a local GPU cluster writes the script, draws and animates scenes, adds neural voice, word-synced captions and music, and delivers an MP4.
 
-- **`web/`** — Lightweight FastAPI Web UI & reverse proxy (deploy in **Coolify**).
-- **`worker/`** — Render Worker API (runs on your GPU server with Ollama, Playwright, Three.js, and FFmpeg `h264_nvenc`).
+## Components
 
-## Deploy `web/` in Coolify (via GitHub)
+- **`web/`** — Next.js 16 + React 19 + Tailwind CSS 4 + Base UI dashboard. Deployed from Dockerfile in Coolify. Proxies `/api/*` to the coordinator and streams media from S3.
+- **`api/`** — FastAPI coordinator using Google ADK. Runs on the video GPU server. Talks to Ollama (script and Vision QA), ComfyUI (Flux.2, Wan 2.2, LTX-Video), PostgreSQL (with pgvector), Redis and S3.
 
-1. Push this repo to GitHub.
-2. In Coolify, create a new **Application** from your GitHub repository:
-   - **Base Directory:** `/web`
-   - **Build Pack:** `Dockerfile`
-   - **Port Exposes:** `8910`
-   - **Healthcheck Path:** `/healthz`
-3. Set Environment Variables in Coolify:
-   - `WORKER_URL=http://<WORKER_SERVER_IP>:8900`
-   - `STUDIO_USER=<YOUR_USERNAME>`
-   - `STUDIO_PASS=<YOUR_STRONG_PASSWORD>`
-4. Set your domain (e.g. `https://videos.example.com`) and deploy.
+## Documentation
 
-## Worker (`worker/`)
+- [User guide](docs/USER_GUIDE.md): pages, which video type and model to use, settings, tips, troubleshooting. Also available in the app under **Help**.
+- [Roadmap](PLAN.md)
 
-Run `worker/main.py` via `uvicorn` on port `8900` (see `worker/video-studio-worker.service` for an example systemd unit).
+## Configuration
+
+Everything secret is an environment variable. Nothing is committed to git.
+
+Web (Coolify): `WORKER_URL`, `STUDIO_USER`, `STUDIO_PASS`, `S3_INTERNAL_URL`, `S3_BUCKET`.
+
+API (systemd on the GPU server): `OLLAMA_URL`, `COMFYUI_URL`, `DATABASE_URL`, `REDIS_URL`, `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `DEFAULT_OLLAMA_MODEL`, `QA_MODEL`, `EMBED_MODEL`, `DEFAULT_TTS_VOICE`, `DEFAULT_VIDEO_ENGINE`.
+
+## Deploy the web app in Coolify
+
+1. Create an Application from this GitHub repository.
+2. Base directory `/web`, build pack `Dockerfile`.
+3. Set the web environment variables above and your domain.
+4. Deploy.
