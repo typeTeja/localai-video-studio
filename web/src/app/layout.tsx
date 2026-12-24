@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Film, Music, Sparkles, Users } from "lucide-react";
+import { LogoutButton } from "@/components/LogoutButton";
 import { StatusPill } from "@/components/StatusPill";
 import "./globals.css";
 
@@ -32,7 +33,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 </Link>
               </nav>
             </div>
-            <StatusPill />
+            <div className="flex items-center gap-2">
+              <StatusPill />
+              <LogoutButton />
+            </div>
           </div>
         </header>
         <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">{children}</main>
