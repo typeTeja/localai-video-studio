@@ -11,6 +11,7 @@ export interface TemplateItem {
   voice: string;
   prompt: string;
   icon: "book" | "paw" | "moon" | "heart";
+  category?: "Stories" | "Learning" | "Calm";
 }
 
 export const STARTER_TEMPLATES: TemplateItem[] = [
@@ -23,6 +24,7 @@ export const STARTER_TEMPLATES: TemplateItem[] = [
     voice: "en-US-AvaNeural",
     prompt: "A cute little cartoon bunny shares her umbrella with a tiny shivering kitten during a gentle spring rain. Bright 3D Pixar-style animation, warm glowing sunshine appears at the end.",
     icon: "heart",
+    category: "Stories",
   },
   {
     id: "animal",
@@ -33,6 +35,7 @@ export const STARTER_TEMPLATES: TemplateItem[] = [
     voice: "en-US-AriaNeural",
     prompt: "Fun kids fact: How baby sea turtles find the ocean using moonlight reflections. Cute 3D cartoon style, sparkling night beach, gentle waves.",
     icon: "paw",
+    category: "Learning",
   },
   {
     id: "bedtime",
@@ -43,6 +46,7 @@ export const STARTER_TEMPLATES: TemplateItem[] = [
     voice: "en-US-AvaNeural",
     prompt: "A sleepy little bear counts glowing golden stars from his treehouse window as fluffy clouds drift past a smiling moon. Soft pastel 3D storybook style.",
     icon: "moon",
+    category: "Calm",
   },
   {
     id: "science",
@@ -53,10 +57,44 @@ export const STARTER_TEMPLATES: TemplateItem[] = [
     voice: "en-US-AndrewNeural",
     prompt: "Explain in 4 simple steps how rainbows form when sunlight shines through raindrops.",
     icon: "book",
+    category: "Learning",
+  },
+  {
+    id: "adventure",
+    label: "Mini Adventure",
+    sub: "Stories · 20s",
+    duration: 20,
+    preset: "comfyui-video",
+    voice: "en-US-AriaNeural",
+    prompt: "A tiny baby dinosaur learns to fly his first paper kite on a sunny hill, tumbles, laughs, and finally soars above fluffy clouds. Bright 3D Pixar-style animation.",
+    icon: "heart",
+    category: "Stories",
+  },
+  {
+    id: "counting",
+    label: "Counting Song",
+    sub: "Learning · 15s",
+    duration: 15,
+    preset: "comfyui-story",
+    voice: "en-US-AvaNeural",
+    prompt: "Five colorful ducklings splash in a pond and one by one swim to their mama duck. Cheerful counting from five down to one, soft pastel 3D storybook style.",
+    icon: "paw",
+    category: "Learning",
+  },
+  {
+    id: "lullaby",
+    label: "Lullaby Night",
+    sub: "Calm · 20s",
+    duration: 20,
+    preset: "comfyui-story",
+    voice: "en-US-AvaNeural",
+    prompt: "Fireflies drift over a quiet meadow while a sleepy fox curls up under a giant moon-lit mushroom. Gentle, dreamy pastel night scene.",
+    icon: "moon",
+    category: "Calm",
   },
 ];
 
-const ICONS = {
+export const TEMPLATE_ICONS = {
   book: BookOpen,
   paw: PawPrint,
   moon: Moon,
@@ -66,8 +104,8 @@ const ICONS = {
 export function StarterTemplates({ onSelect }: { onSelect: (t: TemplateItem) => void }) {
   return (
     <div id="templates" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {STARTER_TEMPLATES.map((t) => {
-        const Icon = ICONS[t.icon];
+      {STARTER_TEMPLATES.slice(0, 4).map((t) => {
+        const Icon = TEMPLATE_ICONS[t.icon];
         return (
           <button
             key={t.id}

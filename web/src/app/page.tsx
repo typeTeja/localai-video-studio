@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Switch } from "@base-ui/react/switch";
 import {
@@ -16,7 +17,7 @@ import {
 } from "lucide-react";
 import { ProjectCard } from "@/components/ProjectCard";
 import { RightRail } from "@/components/RightRail";
-import { StarterTemplates, type TemplateItem } from "@/components/StarterTemplates";
+import { STARTER_TEMPLATES, StarterTemplates, type TemplateItem } from "@/components/StarterTemplates";
 import type { Character, EngineInfo, HealthInfo, Job, MusicTrack, PresetInfo, VoiceInfo } from "@/lib/types";
 
 const SIZES = [
@@ -129,6 +130,15 @@ export default function StudioPage() {
           const sp = new URLSearchParams(window.location.search);
           const qChar = sp.get("characterId");
           const qTrack = sp.get("musicTrack");
+          const qTpl = sp.get("template");
+          const tpl = qTpl ? STARTER_TEMPLATES.find((x) => x.id === qTpl) : undefined;
+          if (tpl) {
+            setPrompt(tpl.prompt);
+            setPreset(tpl.preset);
+            setDuration(tpl.duration);
+            setVoiceName(tpl.voice);
+            setMsg(`Loaded template: ${tpl.label} — edit anything, then Generate.`);
+          }
           if (qChar) {
             const found = loadedChars.find((c) => c.id === qChar);
             if (found) {
@@ -437,6 +447,7 @@ export default function StudioPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <h2 className="text-lg font-extrabold text-white">Recent projects</h2>
+              <Link href="/projects" className="text-xs font-semibold text-stone-400 hover:text-orange-400">View all</Link>
               <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#141211] p-1 text-xs">
                 {(
                   [
@@ -477,7 +488,10 @@ export default function StudioPage() {
 
         {/* Starter templates */}
         <section className="space-y-3">
-          <h2 className="text-lg font-extrabold text-white">Starter templates</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold text-white">Starter templates</h2>
+            <Link href="/templates" className="text-xs font-semibold text-stone-400 hover:text-orange-400">Browse all</Link>
+          </div>
           <StarterTemplates onSelect={applyTemplate} />
         </section>
       </div>

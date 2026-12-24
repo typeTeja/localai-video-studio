@@ -122,17 +122,17 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
           <nav className="space-y-0.5">
             {navLink("/", "Home", Home)}
             {navLink("/#composer", "Generate", Clapperboard)}
-            {navLink("/#queue", "Render queue", Zap, activeCount)}
+            {navLink("/queue", "Render queue", Zap, activeCount)}
           </nav>
         </div>
 
         <div>
           <div className="mb-1.5 px-2 text-[10px] font-bold tracking-wider text-stone-500 uppercase">Library</div>
           <nav className="space-y-0.5">
-            {navLink("/#projects", "Projects", FolderKanban)}
+            {navLink("/projects", "Projects", FolderKanban)}
             {navLink("/characters", "Characters", Users)}
             {navLink("/music", "Music library", Music)}
-            {navLink("/#templates", "Templates", LayoutGrid)}
+            {navLink("/templates", "Templates", LayoutGrid)}
           </nav>
         </div>
 
@@ -192,6 +192,12 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
       ? "Library / Characters"
       : pathname.startsWith("/music")
       ? "Library / Music"
+      : pathname.startsWith("/projects")
+      ? "Library / Projects"
+      : pathname.startsWith("/templates")
+      ? "Library / Templates"
+      : pathname.startsWith("/queue")
+      ? "Create / Render queue"
       : pathname.startsWith("/jobs/")
       ? "Projects / Job Detail"
       : "Studio";
@@ -227,7 +233,7 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
               <Zap className="h-3.5 w-3.5" />
               {health?.orchestrator === "google-adk" ? "Google ADK" : "Studio"} · {vramFree}
             </span>
-            <Link href="/#projects" className="rounded-full border border-white/[0.08] bg-white/[0.03] p-2 text-stone-300 hover:bg-white/[0.08]">
+            <Link href="/projects" className="rounded-full border border-white/[0.08] bg-white/[0.03] p-2 text-stone-300 hover:bg-white/[0.08]">
               <Search className="h-3.5 w-3.5" />
             </Link>
           </div>
