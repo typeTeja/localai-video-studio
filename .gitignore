@@ -3,7 +3,7 @@ __pycache__/
 .venv/
 node_modules/
 .env
-jobs/
-outputs/
+/jobs/
+/outputs/
 *.mp4
 .DS_Store
