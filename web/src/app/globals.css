@@ -1,10 +1,44 @@
 @import "tailwindcss";
 
+@theme {
+  --color-obsidian: #0b0a0a;
+  --color-surface: #141211;
+  --color-surface-elevated: #1b1816;
+  --color-line: #2a2420;
+  --color-amber-accent: #f97316;
+}
+
 :root {
   color-scheme: dark;
 }
 
 body {
-  background: #0b1120;
-  color: #f8fafc;
+  background: #0b0a0a;
+  color: #f5f2ee;
+  font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+}
+
+.hero-glow {
+  background:
+    radial-gradient(60% 70% at 62% 20%, rgba(234, 88, 12, 0.24), transparent 65%),
+    radial-gradient(45% 55% at 22% 85%, rgba(194, 65, 12, 0.14), transparent 70%),
+    linear-gradient(180deg, rgba(25, 22, 20, 0.92), rgba(16, 14, 13, 0.98));
+}
+
+.panel-glow {
+  background:
+    radial-gradient(80% 60% at 50% 0%, rgba(249, 115, 22, 0.14), transparent 70%),
+    #141211;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #2f2924;
+  border-radius: 999px;
 }

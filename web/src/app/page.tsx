@@ -1,25 +1,62 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import Link from "next/link";
-import { Download, ExternalLink, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Switch } from "@base-ui/react/switch";
+import {
+  ArrowRight,
+  Clapperboard,
+  Image as ImageIcon,
+  Layers,
+  Mic,
+  SlidersHorizontal,
+  Sparkles,
+  User,
+  Wand2,
+} from "lucide-react";
+import { ProjectCard } from "@/components/ProjectCard";
+import { RightRail } from "@/components/RightRail";
+import { StarterTemplates, type TemplateItem } from "@/components/StarterTemplates";
 import type { Character, HealthInfo, Job, MusicTrack, PresetInfo, VoiceInfo } from "@/lib/types";
 
 const SIZES = [
-  { value: "512x768", label: "9:16 Vertical (512×768 · Fast)" },
-  { value: "720x1280", label: "9:16 HD Vertical (720×1280)" },
-  { value: "768x512", label: "16:9 Landscape (768×512 · Fast)" },
-  { value: "1280x720", label: "16:9 HD Landscape (1280×720)" },
-  { value: "768x768", label: "1:1 Square (768×768)" },
+  { value: "512x768", label: "9:16", full: "9:16 Vertical (512×768 · Fast)" },
+  { value: "720x1280", label: "9:16 HD", full: "9:16 HD Vertical (720×1280)" },
+  { value: "768x512", label: "16:9", full: "16:9 Landscape (768×512 · Fast)" },
+  { value: "1280x720", label: "16:9 HD", full: "16:9 HD Landscape (1280×720)" },
+  { value: "768x768", label: "1:1", full: "1:1 Square (768×768)" },
 ];
 
+const QUICK_MODES = [
+  { key: "comfyui-video", title: "Image to video", sub: "Flux.2 + LTX-Video motion", icon: Clapperboard },
+  { key: "comfyui-story", title: "Animated story", sub: "Fast Flux.2 keyframes", icon: ImageIcon },
+  { key: "zach-d-films", title: "3D explainer", sub: "Custom Three.js scene", icon: Wand2 },
+  { key: "hyperframes", title: "Motion graphics", sub: "HTML/SVG kinetic cards", icon: Layers },
+];
+
+function BaseSwitch({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-black/30 px-3 py-2 text-xs font-medium text-stone-200">
+      <span>{label}</span>
+      <Switch.Root
+        checked={checked}
+        onCheckedChange={onChange}
+        className="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full bg-stone-700 transition data-[checked]:bg-orange-500"
+      >
+        <Switch.Thumb className="h-3.5 w-3.5 translate-x-1 rounded-full bg-white transition data-[checked]:translate-x-[18px]" />
+      </Switch.Root>
+    </label>
+  );
+}
+
 export default function StudioPage() {
+  const [health, setHealth] = useState<HealthInfo | null>(null);
   const [presets, setPresets] = useState<Record<string, PresetInfo>>({});
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [characters, setCharacters] = useState<Character[]>([]);
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [filter, setFilter] = useState<"all" | "video" | "story" | "3d">("all");
   const lastSig = useRef("");
 
   const [preset, setPreset] = useState("comfyui-video");
@@ -36,6 +73,7 @@ export default function StudioPage() {
   const [captions, setCaptions] = useState(true);
   const [music, setMusic] = useState(true);
   const [qaCheck, setQaCheck] = useState(true);
+  const [showMore, setShowMore] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -50,7 +88,7 @@ export default function StudioPage() {
       lastSig.current = sig;
       setJobs(list);
     } catch {
-      // ignore transient poll errors
+      // ignore
     }
   };
 
@@ -69,6 +107,7 @@ export default function StudioPage() {
         const mData = await mRes.json();
         setPresets(pData.presets || {});
         setVoices(pData.voices || []);
+        setHealth(hData);
         setModels(hData.models || []);
         setCharacters(cData.characters || []);
         setTracks(mData.tracks || []);
@@ -81,19 +120,27 @@ export default function StudioPage() {
     return () => clearInterval(id);
   }, []);
 
-  const onPresetChange = (val: string) => {
-    setPreset(val);
-    const p = presets[val];
-    if (p) {
-      const def = `${p.width}x${p.height}`;
-      if (SIZES.some((s) => s.value === def)) setSize(def);
-    }
+  const filteredJobs = useMemo(() => {
+    if (filter === "video") return jobs.filter((j) => j.preset === "comfyui-video");
+    if (filter === "story") return jobs.filter((j) => j.preset === "comfyui-story");
+    if (filter === "3d") return jobs.filter((j) => j.preset === "zach-d-films" || j.preset === "hyperframes");
+    return jobs;
+  }, [jobs, filter]);
+
+  const applyTemplate = (t: TemplateItem) => {
+    setPrompt(t.prompt);
+    setPreset(t.preset);
+    setDuration(t.duration);
+    setVoiceName(t.voice);
+    setMsg(`Loaded template: ${t.label}`);
+    document.getElementById("composer")?.scrollIntoView({ behavior: "smooth" });
   };
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!prompt.trim()) return;
     setSubmitting(true);
-    setMsg("Queueing job…");
+    setMsg("Queueing video job…");
     try {
       const [w, h] = size.split("x").map(Number);
       const r = await fetch("/api/jobs", {
@@ -119,7 +166,7 @@ export default function StudioPage() {
       });
       if (!r.ok) throw new Error(await r.text());
       const created = await r.json();
-      setMsg(`Queued job ${created.id}`);
+      setMsg(`Queued job ${created.id} — check Render queue on the right.`);
       setPrompt("");
       setTitle("");
       await loadJobs(true);
@@ -130,205 +177,252 @@ export default function StudioPage() {
     }
   };
 
-  const onDelete = async (id: string) => {
-    await fetch(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await loadJobs(true);
-  };
-
-  const badge = (s: string) =>
-    s === "done"
-      ? "bg-emerald-500/15 text-emerald-400"
-      : s === "failed"
-      ? "bg-rose-500/15 text-rose-400"
-      : "bg-sky-500/15 text-sky-400";
-
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-[400px_1fr]">
-      <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
-        <h2 className="mb-4 text-base font-bold">Generate New Video</h2>
-        <form onSubmit={onSubmit} className="space-y-3 text-sm">
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-400">Preset</label>
-            <select value={preset} onChange={(e) => onPresetChange(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
-              {Object.entries(presets).map(([k, v]) => (
-                <option key={k} value={k}>{v.name}</option>
-              ))}
-            </select>
-            {presets[preset] && <p className="mt-1 text-xs text-slate-400">{presets[preset].description}</p>}
+    <div className="flex flex-col gap-6 xl:flex-row">
+      {/* Center canvas */}
+      <div className="min-w-0 flex-1 space-y-6">
+        {/* Hero composer */}
+        <section id="composer" className="hero-glow overflow-hidden rounded-3xl border border-white/[0.08] p-5 sm:p-7">
+          <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-orange-500/25 bg-black/40 px-3 py-1 text-[11px] font-semibold text-orange-200">
+            <span className="h-1.5 w-1.5 rounded-full bg-orange-400" />
+            Powered by Google ADK · Ollama · ComfyUI
           </div>
+          <h1 className="text-3xl font-extrabold tracking-tight text-white sm:text-4xl">
+            What will you<br />create today?
+          </h1>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-400">Video Prompt</label>
+          <form onSubmit={onSubmit} className="mt-5 rounded-2xl border border-white/[0.1] bg-black/45 p-4 backdrop-blur">
             <textarea
               required
-              rows={4}
+              rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="e.g. A cute baby dinosaur helps a tiny bird learn to fly under a glowing rainbow."
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
+              placeholder="Describe a scene, a mood, a camera move…"
+              className="w-full resize-none bg-transparent text-sm text-white placeholder:text-stone-400 focus:outline-none"
             />
-          </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-400">Title (optional)</label>
-            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Auto-generated if blank" className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2" />
-          </div>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowMore((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-medium transition ${
+                    showMore
+                      ? "border-orange-500/50 bg-orange-500/15 text-orange-200"
+                      : "border-white/10 bg-white/[0.04] text-stone-200 hover:bg-white/[0.08]"
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" /> Options
+                </button>
 
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-400">Saved Character (optional)</label>
-            <select
-              value={characterId}
-              onChange={(e) => {
-                setCharacterId(e.target.value);
-                const ch = characters.find((c) => c.id === e.target.value);
-                if (ch) setCharacter(ch.description);
-              }}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2"
-            >
-              <option value="">None (custom below)</option>
-              {characters.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
-              ))}
-            </select>
-            <input
-              value={character}
-              onChange={(e) => setCharacter(e.target.value)}
-              placeholder="Or type consistent character look…"
-              className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs"
-            />
-          </div>
+                <select
+                  value={size}
+                  onChange={(e) => setSize(e.target.value)}
+                  className="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1.5 font-medium text-stone-200 outline-none"
+                >
+                  {SIZES.map((s) => (
+                    <option key={s.value} value={s.value} className="bg-stone-900">{s.label}</option>
+                  ))}
+                </select>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-400">Render Size</label>
-              <select value={size} onChange={(e) => setSize(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs">
-                {SIZES.map((s) => (
-                  <option key={s.value} value={s.value}>{s.label}</option>
-                ))}
-              </select>
+                <select
+                  value={duration}
+                  onChange={(e) => setDuration(Number(e.target.value))}
+                  className="rounded-full border border-white/10 bg-white/[0.05] px-3 py-1.5 font-medium text-stone-200 outline-none"
+                >
+                  {[6, 8, 12, 15, 20, 25, 30].map((d) => (
+                    <option key={d} value={d} className="bg-stone-900">{d} sec</option>
+                  ))}
+                </select>
+
+                <select
+                  value={preset}
+                  onChange={(e) => setPreset(e.target.value)}
+                  className="rounded-full border border-orange-500/30 bg-orange-500/10 px-3 py-1.5 font-semibold text-orange-200 outline-none"
+                >
+                  {Object.entries(presets).map(([k, v]) => (
+                    <option key={k} value={k} className="bg-stone-900">{v.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="inline-flex items-center gap-1.5 rounded-full bg-white px-5 py-2 text-xs font-extrabold text-black transition hover:bg-stone-200 disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {submitting ? "Queueing…" : "Generate"}
+              </button>
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-400">Duration (s)</label>
-              <input type="number" min={4} max={30} value={duration} onChange={(e) => setDuration(Number(e.target.value))} className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2" />
-            </div>
-          </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-400">Ollama Model</label>
-              <select value={model} onChange={(e) => setModel(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs">
-                {models.map((m) => (
-                  <option key={m} value={m}>{m}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-400">Voice</label>
-              <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs">
-                {voices.map((v) => (
-                  <option key={v.id} value={v.id}>{v.label}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-400">Background Music</label>
-            <select value={musicTrack} onChange={(e) => setMusicTrack(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs">
-              <option value="">Auto (random uploaded track or ambient pad)</option>
-              {tracks.map((t) => (
-                <option key={t.name} value={t.name}>{t.name}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 pt-1 text-xs font-semibold">
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
-              <input type="checkbox" checked={voice} onChange={(e) => setVoice(e.target.checked)} className="accent-sky-400" /> Voiceover
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
-              <input type="checkbox" checked={captions} onChange={(e) => setCaptions(e.target.checked)} className="accent-sky-400" /> Captions
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
-              <input type="checkbox" checked={music} onChange={(e) => setMusic(e.target.checked)} className="accent-sky-400" /> Music
-            </label>
-            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2">
-              <input type="checkbox" checked={qaCheck} onChange={(e) => setQaCheck(e.target.checked)} className="accent-sky-400" /> Vision QA Retry
-            </label>
-          </div>
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full rounded-xl bg-gradient-to-r from-sky-400 to-indigo-400 py-3 text-sm font-extrabold text-slate-950 hover:opacity-95 disabled:opacity-50"
-          >
-            {submitting ? "Queueing…" : "Generate Video"}
-          </button>
-          {msg && <p className="text-xs text-slate-400">{msg}</p>}
-        </form>
-      </section>
-
-      <section className="space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-bold">Jobs & Rendered Videos ({jobs.length})</h2>
-        </div>
-        {jobs.length === 0 ? (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-10 text-center text-sm text-slate-400">
-            No videos yet. Submit a prompt on the left!
-          </div>
-        ) : (
-          jobs.map((j) => {
-            const jobTitle = j.storyboard?.title || j.title || j.prompt.slice(0, 60);
-            return (
-              <article key={j.id} className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                <div className="flex items-start justify-between gap-3">
+            {showMore && (
+              <div className="mt-4 space-y-3 border-t border-white/[0.07] pt-4 text-xs">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <Link href={`/jobs/${j.id}`} className="text-base font-bold hover:text-sky-400">
-                      {jobTitle}
-                    </Link>
-                    <p className="mt-0.5 text-xs text-slate-400">
-                      {j.preset} · {j.model} · {j.duration}s ({j.width}×{j.height})
-                      {j.size_bytes ? ` · ${(j.size_bytes / 1048576).toFixed(2)} MB` : ""}
-                    </p>
+                    <label className="mb-1 flex items-center gap-1 font-semibold text-stone-400">
+                      <User className="h-3 w-3" /> Character Bible
+                    </label>
+                    <select
+                      value={characterId}
+                      onChange={(e) => {
+                        setCharacterId(e.target.value);
+                        const ch = characters.find((c) => c.id === e.target.value);
+                        if (ch) setCharacter(ch.description);
+                      }}
+                      className="w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-stone-200"
+                    >
+                      <option value="">None (custom below)</option>
+                      {characters.map((c) => (
+                        <option key={c.id} value={c.id}>{c.name}</option>
+                      ))}
+                    </select>
+                    <input
+                      value={character}
+                      onChange={(e) => setCharacter(e.target.value)}
+                      placeholder="e.g. cute green baby dino, cream belly"
+                      className="mt-2 w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-stone-200"
+                    />
                   </div>
-                  <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold uppercase ${badge(j.status)}`}>
-                    {j.status}
-                  </span>
+                  <div className="space-y-2">
+                    <div>
+                      <label className="mb-1 block font-semibold text-stone-400">Title (optional)</label>
+                      <input
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="Auto-generated if blank"
+                        className="w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-stone-200"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block font-semibold text-stone-400">LLM Model</label>
+                        <select value={model} onChange={(e) => setModel(e.target.value)} className="w-full rounded-xl border border-white/10 bg-stone-950 px-2.5 py-2 text-stone-200">
+                          {models.map((m) => (
+                            <option key={m} value={m}>{m}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 flex items-center gap-1 font-semibold text-stone-400">
+                          <Mic className="h-3 w-3" /> Voice
+                        </label>
+                        <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)} className="w-full rounded-xl border border-white/10 bg-stone-950 px-2.5 py-2 text-stone-200">
+                          {voices.map((v) => (
+                            <option key={v.id} value={v.id}>{v.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
-                {j.status === "done" && j.output_url && (
-                  <video controls preload="metadata" src={j.output_url} className="mt-3 max-h-80 w-full rounded-xl bg-black" />
-                )}
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <BaseSwitch checked={voice} onChange={setVoice} label="Voiceover" />
+                  <BaseSwitch checked={captions} onChange={setCaptions} label="Captions" />
+                  <BaseSwitch checked={music} onChange={setMusic} label="Music" />
+                  <BaseSwitch checked={qaCheck} onChange={setQaCheck} label="Vision QA" />
+                </div>
 
-                {j.error && <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-950 p-3 text-xs text-rose-400">{j.error}</pre>}
+                <div>
+                  <label className="mb-1 block font-semibold text-stone-400">Background Music Track</label>
+                  <select value={musicTrack} onChange={(e) => setMusicTrack(e.target.value)} className="w-full rounded-xl border border-white/10 bg-stone-950 px-3 py-2 text-stone-200">
+                    <option value="">Auto (random uploaded track or ambient pad)</option>
+                    {tracks.map((t) => (
+                      <option key={t.name} value={t.name}>{t.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
 
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs font-semibold">
-                  <Link href={`/jobs/${j.id}`} className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 hover:bg-slate-800">
-                    <ExternalLink className="h-3.5 w-3.5" /> Beats & QA
-                  </Link>
-                  {j.output_url && (
-                    <a href={j.output_url} download className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-sky-400 hover:bg-slate-800">
-                      <Download className="h-3.5 w-3.5" /> MP4
-                    </a>
-                  )}
-                  {j.thumbnail_url && (
-                    <a href={j.thumbnail_url} download className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-emerald-400 hover:bg-slate-800">
-                      <Download className="h-3.5 w-3.5" /> Thumbnail
-                    </a>
-                  )}
+            {msg && <p className="mt-2 text-xs text-orange-300/90">{msg}</p>}
+          </form>
+
+          {/* 4 quick mode cards */}
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {QUICK_MODES.map((m) => {
+              const Icon = m.icon;
+              const active = preset === m.key;
+              return (
+                <button
+                  key={m.key}
+                  type="button"
+                  onClick={() => setPreset(m.key)}
+                  className={`group flex items-center justify-between gap-2 rounded-2xl border p-3 text-left transition ${
+                    active
+                      ? "border-orange-500/50 bg-orange-500/12"
+                      : "border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.06]"
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${active ? "bg-orange-500 text-black" : "bg-white/[0.06] text-stone-300"}`}>
+                      <Icon className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-bold text-white">{m.title}</div>
+                      <div className="truncate text-[11px] text-stone-400">{m.sub}</div>
+                    </div>
+                  </div>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-stone-500 group-hover:text-white" />
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Recent projects grid */}
+        <section id="projects" className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-lg font-extrabold text-white">Recent projects</h2>
+              <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#141211] p-1 text-xs">
+                {(
+                  [
+                    ["all", "All"],
+                    ["video", "Videos"],
+                    ["story", "Stories"],
+                    ["3d", "3D / HTML"],
+                  ] as const
+                ).map(([k, label]) => (
                   <button
+                    key={k}
                     type="button"
-                    onClick={() => onDelete(j.id)}
-                    className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-rose-400 hover:bg-slate-800"
+                    onClick={() => setFilter(k)}
+                    className={`rounded-full px-3 py-1 font-semibold transition ${
+                      filter === k ? "bg-white text-black" : "text-stone-400 hover:text-white"
+                    }`}
                   >
-                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                    {label}
                   </button>
-                </div>
-              </article>
-            );
-          })
-        )}
-      </section>
+                ))}
+              </div>
+            </div>
+            <span className="text-xs text-stone-500">{filteredJobs.length} items</span>
+          </div>
+
+          {filteredJobs.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-white/10 bg-[#141211] p-10 text-center text-sm text-stone-400">
+              No projects match this filter yet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4">
+              {filteredJobs.map((j) => (
+                <ProjectCard key={j.id} job={j} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Starter templates */}
+        <section className="space-y-3">
+          <h2 className="text-lg font-extrabold text-white">Starter templates</h2>
+          <StarterTemplates onSelect={applyTemplate} />
+        </section>
+      </div>
+
+      {/* Right rail */}
+      <RightRail health={health} jobs={jobs} characters={characters} />
     </div>
   );
 }
