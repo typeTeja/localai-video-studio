@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="64" y1="32" x2="448" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1c1715"/>
+      <stop offset="55%" stop-color="#0f0d0c"/>
+      <stop offset="100%" stop-color="#070606"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="52%" cy="48%" r="52%">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#ea580c" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="45%" stop-color="#fb923c" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="emberMain" x1="176" y1="140" x2="366" y2="372" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="28%" stop-color="#fb923c"/>
+      <stop offset="68%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#c2410c"/>
+    </linearGradient>
+    <linearGradient id="emberShade" x1="190" y1="256" x2="356" y2="380" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#9a3412"/>
+    </linearGradient>
+    <linearGradient id="bracket" x1="108" y1="108" x2="404" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fafaf9" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#a8a29e" stop-opacity="0.55"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App Icon Squircle Tile -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow)"/>
+  <rect x="18" y="18" width="476" height="476" rx="110" stroke="url(#rim)" stroke-width="4"/>
+
+  <!-- Cinema Frame Viewfinder Corner Brackets -->
+  <path d="M116 176 V136 C116 124.954 124.954 116 136 116 H176" stroke="url(#bracket)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M336 116 H376 C387.046 116 396 124.954 396 136 V176" stroke="url(#bracket)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M116 336 V376 C116 387.046 124.954 396 136 396 H176" stroke="url(#bracket)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M336 396 H376 C387.046 396 396 387.046 396 376 V336" stroke="url(#bracket)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Faceted Ember Play-Prism -->
+  <!-- Upper sunlit facet -->
+  <path d="M196 162 C196 150.5 208.6 143.4 218.5 149.3 L348.5 226.8 C358.2 232.6 358.2 246.4 348.5 252.2 L254 256 L196 220 Z" fill="url(#emberMain)"/>
+  <!-- Full outer silhouette -->
+  <path d="M196 164 C196 152.3 208.8 145.1 218.8 151.1 L350.8 230.1 C360.5 235.9 360.5 250.1 350.8 255.9 L218.8 334.9 C208.8 340.9 196 333.7 196 322 Z" fill="url(#emberMain)"/>
+  <!-- Lower deep ember facet for 3D prism depth -->
+  <path d="M196 262 L262 243 L350.8 255.9 L218.8 334.9 C208.8 340.9 196 333.7 196 322 Z" fill="url(#emberShade)" opacity="0.72"/>
+  <!-- Inner glowing spark core cutout -->
+  <path d="M228 214 L290 243 L228 272 L242 243 Z" fill="#fff7ed"/>
+</svg>

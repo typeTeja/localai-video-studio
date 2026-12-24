@@ -96,12 +96,10 @@ export function StudioShell({ children }: { children: React.ReactNode }) {
     <div className="flex h-full flex-col gap-4 p-4">
       <div className="flex items-center justify-between">
         <Link href="/" className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-white text-black">
-            <Sparkles className="h-4.5 w-4.5" />
-          </div>
+          <img src="/logo.svg" alt="EmberFrame" className="h-9 w-9 shrink-0 rounded-xl shadow-md" />
           <div>
-            <div className="text-sm font-extrabold leading-tight tracking-tight text-white">LocalAI Studio</div>
-            <div className="text-[11px] text-stone-400">ADK workspace</div>
+            <div className="text-sm font-extrabold leading-tight tracking-tight text-white">EmberFrame</div>
+            <div className="text-[11px] text-stone-400">AI Video Studio</div>
           </div>
         </Link>
         <button type="button" onClick={() => setDrawerOpen(false)} className="rounded-lg p-1 text-stone-400 lg:hidden">

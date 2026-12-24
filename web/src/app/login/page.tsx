@@ -40,11 +40,13 @@ export default function LoginPage() {
     <div className="hero-glow flex min-h-screen items-center justify-center px-4">
       <div className="w-full max-w-sm rounded-3xl border border-white/[0.1] bg-[#141211]/95 p-8 shadow-2xl backdrop-blur">
         <div className="mb-7 text-center">
-          <div className="mx-auto mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-black shadow-lg">
-            <Sparkles className="h-6 w-6" />
-          </div>
-          <h1 className="text-xl font-extrabold tracking-tight text-white">LocalAI Studio</h1>
-          <p className="mt-1 text-xs text-stone-400">Sign in to your local AI video workspace</p>
+          <img
+            src="/logo.svg"
+            alt="EmberFrame"
+            className="mx-auto mb-3.5 h-14 w-14 rounded-2xl shadow-xl"
+          />
+          <h1 className="text-xl font-extrabold tracking-tight text-white">EmberFrame</h1>
+          <p className="mt-1 text-xs text-stone-400">Sign in to your AI video studio</p>
         </div>
 
         <form onSubmit={onSubmit} className="space-y-4 text-sm">
