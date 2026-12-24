@@ -411,7 +411,7 @@ export default function MusicPage() {
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Search filename…"
-                  autocorrect="off"
+                  autoCorrect="off"
                   autoCapitalize="none"
                   spellCheck={false}
                   className="w-full rounded-full border border-white/10 bg-[#141211] py-2 pr-3.5 pl-9 text-xs text-white placeholder:text-stone-500 focus-visible:border-orange-400 focus-visible:outline-2 focus-visible:outline-orange-400/50"
