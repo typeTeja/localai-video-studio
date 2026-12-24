@@ -28,7 +28,7 @@ def extract_json(text: str) -> Optional[dict]:
 
 async def unload_ollama_if_local(model: str):
     """Only unload Ollama from VRAM when Ollama shares the local ComfyUI GPU.
-    When Ollama runs on dedicated Brain GPU (192.168.200.244), keep it warm for instant generation & parallel QA!"""
+    When Ollama runs on a dedicated remote Brain GPU, keep it warm for instant generation & parallel QA!"""
     if is_remote_ollama():
         return
     try:
