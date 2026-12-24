@@ -70,6 +70,8 @@ async def _generate_storyboard(prompt: str, preset: str, model: str, duration: i
         [{"role": "system", "content": system_msg}, {"role": "user", "content": user_msg}],
         fmt="json",
         temperature=0.55,
+        timeout=240.0,
+        num_ctx=8192 if len(prompt) > 1500 else None,
     )
     data = extract_json(content) or {}
     if not data.get("beats") or not isinstance(data["beats"], list):
@@ -78,7 +80,7 @@ async def _generate_storyboard(prompt: str, preset: str, model: str, duration: i
             "accent": "#f97316",
             "bg": "#0b0a0a",
             "beats": [
-                {"heading": f"Scene {i + 1}", "caption": prompt[:60], "color": "#f97316", "image_prompt": prompt, "motion_prompt": "Slow gentle camera push-in"}
+                {"heading": f"Scene {i + 1}", "caption": prompt[:60], "color": "#f97316", "image_prompt": prompt[:400], "motion_prompt": "Slow gentle camera push-in"}
                 for i in range(num_beats)
             ],
         }

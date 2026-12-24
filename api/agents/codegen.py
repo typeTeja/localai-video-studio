@@ -24,8 +24,11 @@ def is_remote_ollama() -> bool:
     return "127.0.0.1" not in OLLAMA_URL and "localhost" not in OLLAMA_URL
 
 
-async def ollama_chat(model: str, messages: list, fmt: Optional[str] = None, temperature: float = 0.6, timeout: float = 120.0) -> str:
-    payload: dict = {"model": model, "messages": messages, "stream": False, "options": {"temperature": temperature}}
+async def ollama_chat(model: str, messages: list, fmt: Optional[str] = None, temperature: float = 0.6, timeout: float = 120.0, num_ctx: Optional[int] = None) -> str:
+    options: dict = {"temperature": temperature}
+    if num_ctx:
+        options["num_ctx"] = num_ctx
+    payload: dict = {"model": model, "messages": messages, "stream": False, "options": options}
     if fmt:
         payload["format"] = fmt
     urls = [OLLAMA_URL]

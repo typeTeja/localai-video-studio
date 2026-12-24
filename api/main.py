@@ -39,7 +39,7 @@ active_job_id: Optional[str] = None
 
 
 class JobRequest(BaseModel):
-    prompt: str = Field(..., min_length=3, max_length=2000)
+    prompt: str = Field(..., min_length=3, max_length=12000)
     preset: str = Field(default="comfyui-video")
     engine: Optional[str] = Field(default=None)
     model: Optional[str] = None
@@ -70,7 +70,7 @@ class BeatRetryRequest(BaseModel):
 
 
 class SimilarRequest(BaseModel):
-    prompt: str = Field(..., min_length=3, max_length=2000)
+    prompt: str = Field(..., min_length=3, max_length=12000)
 
 
 async def worker_loop():

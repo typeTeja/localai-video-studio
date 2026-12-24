@@ -29,6 +29,8 @@ const SIZES = [
   { value: "1080x1080", label: "1:1", full: "1:1 Square (1080×1080)" },
 ];
 
+const PROMPT_MAX = 12000;
+
 const QUICK_MODES = [
   { key: "comfyui-video", title: "Image to video", sub: "Flux.2 + Wan 2.2 / LTX", icon: Clapperboard },
   { key: "comfyui-story", title: "Animated story", sub: "Fast Flux.2 keyframes", icon: ImageIcon },
@@ -212,7 +214,23 @@ export default function StudioPage() {
           qa_check: qaCheck,
         }),
       });
-      if (!r.ok) throw new Error(await r.text());
+      if (!r.ok) {
+        const raw = await r.text();
+        let friendly = raw;
+        try {
+          const d = JSON.parse(raw);
+          if (Array.isArray(d.detail)) {
+            friendly = d.detail
+              .map((x: { loc?: string[]; msg?: string }) => `${(x.loc || []).slice(1).join(".")}: ${x.msg}`)
+              .join("; ");
+          } else if (typeof d.detail === "string") {
+            friendly = d.detail;
+          }
+        } catch {
+          // keep raw text
+        }
+        throw new Error(friendly.slice(0, 300));
+      }
       const created = await r.json();
       setMsg(`Queued job ${created.id} — watch live 0–100% progress in Render queue.`);
       setPrompt("");
@@ -245,9 +263,15 @@ export default function StudioPage() {
               rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              maxLength={PROMPT_MAX}
+              aria-describedby="prompt-count"
               placeholder="Describe a scene, a mood, a camera move…"
               className="w-full resize-none bg-transparent text-sm text-white placeholder:text-stone-400 focus:outline-none"
             />
+            <div id="prompt-count" className={`mt-1 text-right text-[11px] ${prompt.length > PROMPT_MAX * 0.9 ? "text-amber-400" : "text-stone-500"}`}>
+              {prompt.length.toLocaleString()} / {PROMPT_MAX.toLocaleString()}
+              {prompt.length > 1500 ? " · long prompt: it is summarised into 4-10 scenes" : ""}
+            </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-3">
               <div className="flex flex-wrap items-center gap-2 text-xs">
