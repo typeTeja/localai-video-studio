@@ -10,6 +10,71 @@
 
 :root {
   color-scheme: dark;
+  accent-color: #f97316;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+@supports not (accent-color: #f97316) {
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 6px;
+    background: #2f2924;
+    border-radius: 999px;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 14px;
+    width: 14px;
+    border-radius: 50%;
+    background: #f97316;
+    margin-top: -4px;
+  }
+  progress {
+    -webkit-appearance: none;
+    appearance: none;
+    border: none;
+    background: #2f2924;
+    border-radius: 999px;
+  }
+  progress::-webkit-progress-bar {
+    background: #2f2924;
+    border-radius: 999px;
+  }
+  progress::-webkit-progress-value {
+    background: #f97316;
+    border-radius: 999px;
+  }
+  progress::-moz-progress-bar {
+    background: #f97316;
+    border-radius: 999px;
+  }
 }
 
 body {

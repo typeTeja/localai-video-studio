@@ -120,8 +120,34 @@ export default function StudioPage() {
         if (availModels.length > 0 && !availModels.includes("qwen2.5-coder:7b")) {
           setModel(availModels[0]);
         }
-        setCharacters(cData.characters || []);
-        setTracks(mData.tracks || []);
+        const loadedChars: Character[] = cData.characters || [];
+        const loadedTracks: MusicTrack[] = mData.tracks || [];
+        setCharacters(loadedChars);
+        setTracks(loadedTracks);
+
+        if (typeof window !== "undefined") {
+          const sp = new URLSearchParams(window.location.search);
+          const qChar = sp.get("characterId");
+          const qTrack = sp.get("musicTrack");
+          if (qChar) {
+            const found = loadedChars.find((c) => c.id === qChar);
+            if (found) {
+              setCharacterId(found.id);
+              setCharacter(found.description);
+              setShowMore(true);
+              setMsg(`Selected mascot "${found.name}" — describe today's episode above!`);
+            }
+          }
+          if (qTrack) {
+            const foundTrack = loadedTracks.find((t) => t.name === qTrack);
+            if (foundTrack) {
+              setMusic(true);
+              setMusicTrack(foundTrack.name);
+              setShowMore(true);
+              setMsg(`Selected soundtrack "${foundTrack.name}" — ready to generate!`);
+            }
+          }
+        }
       } catch {
         // ignore
       }
